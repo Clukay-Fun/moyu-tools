@@ -279,7 +279,7 @@ ipcMain.handle('window:set-titlebar-theme', (event, value) => {
   return { status: 'ok', theme }
 })
 
-// ── 自动更新（GitHub Releases，仅 Windows 安装版）──
+// ── 检查更新（GitHub Releases）──
 ipcMain.handle('update:get-state', (event) => {
   assertMainWindowSender(event)
   return updateApi.getState()

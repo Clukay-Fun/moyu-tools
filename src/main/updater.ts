@@ -1,18 +1,18 @@
-import { app, Notification, shell, type BrowserWindow } from 'electron'
+import { app, net, Notification, shell, type BrowserWindow } from 'electron'
 import { getApplicationVersion } from './appVersion'
+import { findMacRelease, RELEASES_PAGE } from './macReleaseUpdate'
 import updater, { type ProgressInfo, type UpdateInfo } from 'electron-updater'
 const { autoUpdater } = updater
 import { readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-// GitHub Releases 自动更新（仅 Windows 安装版）。
+// Windows 安装版应用内更新；Mac 安装版从 GitHub 下载 DMG。
 // 开发模式与便携版不连接正式更新源：dev 不检查，portable 只提示手动下载。
 //
 // 安装时机只由用户决定：下载完成后保持 downloaded，「稍后安装」后正常退出也不会装
 // （autoInstallOnAppQuit = false）；只有点「立即重启安装」才 quitAndInstall。
 // 顶栏胶囊、设置页、toast、任务栏进度都读这里同一份 state。
-const RELEASES_PAGE = 'https://github.com/Clukay-Fun/moyu-tools/releases'
 const PREFS_PATH = join(app.getPath('userData'), 'updates.json')
 const DEFAULT_PREFS: UpdatePrefs = { autoCheck: true }
 // 进度事件很密，推给渲染进程时节流；完成、出错等状态变化不节流
@@ -50,6 +50,7 @@ type UpdateStatus =
 
 interface UpdateState {
   status: UpdateStatus
+  manualDownload: boolean
   currentVersion: string
   availableVersion: string | null
   releaseNotes: string | null
@@ -83,6 +84,7 @@ let progressEmitTimer: NodeJS.Timeout | null = null
 
 const state: UpdateState = {
   status: 'idle',
+  manualDownload: process.platform === 'darwin' && app.isPackaged,
   currentVersion: getApplicationVersion(),
   availableVersion: null,
   releaseNotes: null,
@@ -227,15 +229,27 @@ function unsupportedPatch() {
 }
 
 function doCheck(source: 'manual' | 'startup' = 'manual') {
-  if (!isUpdateable()) return unsupportedPatch()
+  if (!isUpdateable() && !state.manualDownload) return unsupportedPatch()
   if (checking || downloading || state.status === 'installing') return { ok: false, message: '更新任务正在进行' }
   // 已下载好的更新不要被一次重新检查冲掉安装入口
   if (state.status === 'downloaded') return { ok: false, message: '更新已下载，可在设置中重启安装' }
   checking = true
   checkSource = source
   patch({ status: 'checking', message: null, errorDetail: null, errorStage: null })
-  autoUpdater
-    .checkForUpdates()
+  const request = state.manualDownload
+    ? findMacRelease((url, options) => net.fetch(url, options), state.currentVersion, process.arch).then((release) => {
+        const prompt = release && (source === 'manual' || release.version !== prefs.skippedVersion)
+        patch({
+          status: release ? 'available' : 'up-to-date',
+          availableVersion: release?.version ?? null,
+          releaseDate: release?.date ?? null,
+          releaseNotes: null,
+          lastCheckedAt: Date.now(),
+          promptId: prompt ? state.promptId + 1 : state.promptId
+        })
+      })
+    : autoUpdater.checkForUpdates()
+  request
     .catch((err) => fail('check', err, '检查更新失败'))
     .finally(() => {
       checking = false
@@ -388,7 +402,7 @@ export function initUpdater(windowGetter: () => BrowserWindow | null): void {
     fail(stage, err, stage === 'download' ? '下载失败' : stage === 'install' ? '启动安装失败' : '更新过程出错')
   })
 
-  if (!isUpdateable()) {
+  if (!isUpdateable() && !state.manualDownload) {
     // 「上次更新没有完成」比「不支持自动更新」更要紧，留着它
     if (state.errorStage !== 'install') unsupportedPatch()
     return
@@ -436,9 +450,13 @@ export const updateApi = {
     return { ok: true }
   },
   /** 发现了新版本就打开它的发布页（手动下载），否则打开发布列表 */
-  openReleases: () => {
+  openReleases: async () => {
     const version = state.availableVersion
-    shell.openExternal(version && /^[\w.-]+$/.test(version) ? `${RELEASES_PAGE}/tag/v${version}` : RELEASES_PAGE)
-    return { ok: true }
+    try {
+      await shell.openExternal(version && /^[\w.-]+$/.test(version) ? `${RELEASES_PAGE}/tag/v${version}` : RELEASES_PAGE)
+      return { ok: true }
+    } catch {
+      return { ok: false, message: '无法打开 GitHub 发布页' }
+    }
   }
 }

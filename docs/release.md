@@ -50,11 +50,13 @@ Release 正文使用 `更新内容` 标题，并按有内容的类别列出要�
 - 在包含该版本提交的 `main` 提交上创建并推送 `v<version>` tag，例如 `v2.2.0`。发布工作流只响应 `v*` tag，并会校验 tag、两个包文件中的版本一致，且 tag 对应的提交已进入 `main`。
 - 工作流从最近一个正式 Release 生成中文更新说明，构建 Windows NSIS 安装包，生成 SHA-256 校验文件，校验资产后发布。
 - 修复和小调整递增 patch（如 `2.1.7` → `2.1.8`）；新增用户功能递增 minor（如 `2.1.7` → `2.2.0`）。
-- 自动更新仅支持 Windows 安装版；开发运行和便携版需要手动获取正式 Release。
+- 应用内下载和安装更新仅支持 Windows 安装版。macOS 试用包可检查更新，并打开 GitHub 发布页供用户下载 DMG。开发运行和便携版需要手动获取正式 Release。
 
 ### macOS 试用包
 
-需要同时提供 macOS 试用包时，在 Apple 芯片 Mac 上从发布标签对应的源代码运行 `npm run build:mac:test`。核对 `release/mac-test/` 下 DMG 中的应用版本和架构，将 DMG 及其 SHA-256 校验文件上传到同版本 Release。文案注明该试用包适用 Apple 芯片、使用临时签名、未经 Apple 公证，需要手动下载更新。
+需要提供 macOS 试用包时，在 Apple 芯片 Mac 上从发布标签对应的源代码运行 `npm run build:mac:test`。核对 `release/mac-test/` 下 DMG 中的应用版本和架构，将 DMG 及其 SHA-256 校验文件上传到同版本 Release。文案注明该试用包适用 Apple 芯片、使用临时签名、未经 Apple 公证，应用可检查更新并跳转到发布页，由用户下载和替换应用。
+
+仅有 Mac 资产的 Release 使用正式版本号，保留稳定版状态，并在 GitHub 选择不设为最新发布，避免 Windows 更新器查到缺少 `latest.yml` 的版本。
 
 ## 产物命名
 

@@ -203,6 +203,7 @@ export function initUpdatePanel({
   }
 
   function hintFor(s) {
+    if (s.status === 'available' && s.manualDownload) return '从 GitHub 下载 DMG 后，将应用拖到「应用程序」并选择替换。'
     if (s.status === 'downloading') return '可以继续使用软件，下载在后台进行。'
     if (s.status === 'downloaded') return '更新已准备就绪，可以选择重启安装。选择稍后安装不会在正常退出时自动安装。'
     if (s.status === 'installing') return '软件即将退出并安装新版本，完成后会自动重新打开。'
@@ -233,7 +234,7 @@ export function initUpdatePanel({
     // 有明确下一步（下载 / 安装 / 重试）时用主按钮样式
     p.classList.toggle('m-btn--primary', ['available', 'downloaded', 'error'].includes(s.status))
     switch (s.status) {
-      case 'available': p.textContent = '下载更新'; break
+      case 'available': p.textContent = s.manualDownload ? '前往 GitHub 下载' : '下载更新'; break
       case 'checking': p.textContent = '检查中…'; p.disabled = true; break
       case 'downloading': p.textContent = '下载中…'; p.disabled = true; break
       case 'downloaded': p.textContent = '立即重启安装'; break
@@ -271,7 +272,11 @@ export function initUpdatePanel({
     dialogVersion = s.availableVersion
     el.dialogTag.textContent = `v${s.availableVersion}`
     el.dialogTitle.textContent = `发现新版本 ${s.availableVersion}`
-    el.dialogDescription.textContent = `当前版本 v${s.currentVersion}，可下载最新版本。`
+    el.dialogDescription.textContent = s.manualDownload
+      ? `当前版本 v${s.currentVersion}。下载 DMG 后，将应用拖到「应用程序」并选择替换。`
+      : `当前版本 v${s.currentVersion}，可下载最新版本。`
+    el.dialogManual.hidden = Boolean(s.manualDownload)
+    el.dialogDownload.textContent = s.manualDownload ? '前往 GitHub 下载' : '下载更新'
     const date = fmtDate(s.releaseDate)
     el.dialogDateItem.hidden = !date
     el.dialogDate.textContent = date
@@ -313,9 +318,17 @@ export function initUpdatePanel({
     if (!result?.ok) showToast(result?.message || '下载更新失败')
   }
 
+  async function openReleases() {
+    const result = await window.api.update.openReleases()
+    if (!result?.ok) showToast(result?.message || '无法打开 GitHub 发布页')
+  }
+
   el.primary.addEventListener('click', async () => {
     const s = await window.api.update.getState()
-    if (s.status === 'portable') { await window.api.update.openReleases(); return }
+    if (s.status === 'portable' || (s.status === 'available' && s.manualDownload)) {
+      await openReleases()
+      return
+    }
     if (s.status === 'downloaded') {
       // 有任务或未保存改动时停在「已下载」，用户处理完再点
       if (!(await confirmInstallPreflight())) return
@@ -355,10 +368,13 @@ export function initUpdatePanel({
   // X、稍后、Esc 都是「先不下载」；勾了「本版本不再提示」才记下跳过。点「下载更新」不算跳过
   el.dialogClose?.addEventListener('click', () => el.dialog.close('later'))
   el.dialogLater?.addEventListener('click', () => el.dialog.close('later'))
-  el.dialogManual?.addEventListener('click', () => { void window.api.update.openReleases() })
-  el.dialogDownload?.addEventListener('click', () => {
+  el.dialogManual?.addEventListener('click', () => { void openReleases() })
+  el.dialogDownload?.addEventListener('click', async () => {
+    const s = await window.api.update.getState()
+    if (s.status !== 'available' || s.availableVersion !== dialogVersion) return
     el.dialog.close('download')
-    void downloadUpdate()
+    if (s.manualDownload) await openReleases()
+    else await downloadUpdate()
   })
   el.dialog?.addEventListener('close', () => {
     if (el.dialog.returnValue !== 'download' && el.dialogSkip.checked && dialogVersion) void window.api.update.skipVersion(dialogVersion)
