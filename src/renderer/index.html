@@ -1285,6 +1285,17 @@
                           <button class="m-btn m-btn--md" id="export-app-diagnostics" type="button">导出日志</button>
                         </div>
                         <div class="setting-row">
+                          <span class="setting-label">自动回传诊断<small id="diagnostic-upload-status" role="status">开启后只回传版本、系统、入口、失败阶段和错误类别</small></span>
+                          <label class="m-switch icon-only-toggle">
+                            <input type="checkbox" id="diagnostic-upload" aria-label="自动回传诊断" aria-describedby="diagnostic-upload-status" disabled />
+                            <span class="m-switch-track" aria-hidden="true"></span>
+                          </label>
+                        </div>
+                        <div class="setting-row">
+                          <span class="setting-label">Illustrator 未打开文档<small>系统已接收发送请求，但 Illustrator 没有打开文件时，可报告最近一次发送</small></span>
+                          <button class="m-btn m-btn--md" id="report-illustrator-not-opened" type="button" disabled>报告未打开</button>
+                        </div>
+                        <div class="setting-row">
                           <span class="setting-label">GitHub 开源项目<small>查看源码、提交反馈或 Star 项目</small></span>
                           <button class="m-btn m-btn--md" id="open-github" type="button">
                             打开<svg class="ic" aria-hidden="true"><use href="#ic-external-link"></use></svg>

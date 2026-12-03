@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
+import { reportDiagnosticFailure } from './diagnosticUpload'
 
 const execFileAsync = promisify(execFile)
 const applications = {
@@ -16,17 +17,32 @@ type Attempt = {
   time: string
   target: AdobeTarget
   source: 'barcode' | 'dieline'
-  method: 'bundle-id' | 'app-path' | 'prepare-file'
+  method: 'bundle-id' | 'app-path' | 'prepare-file' | 'user-report'
   application: string
   result: 'handed-off' | 'failed'
   detail?: string
 }
 const attempts: Attempt[] = []
+let lastIllustratorHandoff: Attempt | undefined
 const searchRoots = ['/Applications', join(homedir(), 'Applications')]
 
 function rememberAttempt(attempt: Attempt): void {
   attempts.push(attempt)
   if (attempts.length > 20) attempts.shift()
+}
+
+export async function reportIllustratorDidNotOpen(): Promise<'sent' | 'failed' | 'missing'> {
+  const handoff = lastIllustratorHandoff
+  if (!handoff) return 'missing'
+  rememberAttempt({
+    ...handoff, time: new Date().toISOString(), method: 'user-report',
+    result: 'failed', detail: 'document-not-opened'
+  })
+  const sent = await reportDiagnosticFailure({
+    source: handoff.source, stage: 'illustrator-document', error: 'document-not-opened'
+  })
+  if (sent && lastIllustratorHandoff === handoff) lastIllustratorHandoff = undefined
+  return sent ? 'sent' : 'failed'
 }
 
 function redactPath(value: string): string {
@@ -99,6 +115,7 @@ async function tryOpen(
   }
   try {
     await execFileAsync('/usr/bin/open', [appPath ? '-a' : '-b', appPath ?? bundleId, inputPath], { timeout: 15_000 })
+    if (target === 'illustrator') lastIllustratorHandoff = attempt
     return null
   } catch (error) {
     const failure = error as { stderr?: string; code?: string | number; killed?: boolean }
@@ -150,13 +167,16 @@ export async function openInMacAdobe(
     // 应用可能装在常规目录之外，仍可由 Launch Services 按标识找到。
     const notFound = /unable to find application|LSCopyApplicationURLsForBundleIdentifier\(\) failed|kLSApplicationNotFoundErr|-10814/i.test(detail)
     if (installed.length === 0 && notFound) {
+      reportDiagnosticFailure({ source: name, stage: target, error: 'application-not-found' })
       throw new Error(`没有找到 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
     }
+    reportDiagnosticFailure({ source: name, stage: target, error: 'system-open-failed' })
     throw new Error(`macOS 未能将文件交给 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
   } catch (error) {
     if (transfer) await rm(transfer, { recursive: true, force: true }).catch(() => {})
     if (!prepared) {
       const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+      reportDiagnosticFailure({ source: name, stage: target, error: 'temporary-file-failed' })
       rememberAttempt({
         time: new Date().toISOString(), target, source: name,
         method: 'prepare-file', application: application.bundleId,

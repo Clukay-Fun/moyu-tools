@@ -2790,6 +2790,41 @@ if (aboutPlatform) {
 
 {
   const button = document.querySelector('#export-app-diagnostics')
+  const toggle = document.querySelector('#diagnostic-upload')
+  const status = document.querySelector('#diagnostic-upload-status')
+  const report = document.querySelector('#report-illustrator-not-opened')
+  function showUploadState(state) {
+    toggle.disabled = !state.available
+    toggle.checked = state.enabled
+    report.disabled = !state.enabled || window.api.platform !== 'darwin'
+    status.textContent = !state.available
+      ? '此版本尚未连接接收服务，可手动导出日志'
+      : '开启后只回传版本、系统、入口、失败阶段和错误类别'
+  }
+  window.api.getDiagnosticUploadStatus().then(showUploadState).catch(() => {})
+  toggle.addEventListener('change', async () => {
+    const enabled = toggle.checked
+    toggle.disabled = true
+    try {
+      showUploadState(await window.api.setDiagnosticUpload(enabled))
+    } catch (error) {
+      toggle.checked = !enabled
+      toggle.disabled = false
+      showToast(cleanIpcError(error?.message ?? error))
+    }
+  })
+  report.addEventListener('click', async () => {
+    report.disabled = true
+    try {
+      const result = await window.api.reportIllustratorNotOpened()
+      showToast(result === 'sent' ? '诊断已回传' : result === 'missing'
+        ? '没有可报告的 Illustrator 发送记录' : '诊断未回传，可手动导出日志')
+    } catch (error) {
+      showToast(cleanIpcError(error?.message ?? error))
+    } finally {
+      try { showUploadState(await window.api.getDiagnosticUploadStatus()) } catch { /* Keep disabled. */ }
+    }
+  })
   button?.addEventListener('click', async () => {
     button.disabled = true
     try {

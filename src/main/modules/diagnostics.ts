@@ -1,6 +1,8 @@
 import { writeFile } from 'node:fs/promises'
 import { collectMacAdobeDiagnostics } from '../lib/macAdobeOpen'
 import { showSaveDialogFor, type MainDeps } from '../lib/deps'
+import { initDiagnosticUpload, reportDiagnosticFailure } from '../lib/diagnosticUpload'
+import { reportIllustratorDidNotOpen } from '../lib/macAdobeOpen'
 
 type Details = Record<string, string | number | boolean>
 const events: { at: string; event: string; details: Details }[] = []
@@ -8,12 +10,32 @@ const events: { at: string; event: string; details: Details }[] = []
 export function recordDiagnostic(event: string, details: Details = {}): void {
   events.push({ at: new Date().toISOString(), event, details })
   if (events.length > 100) events.shift()
+  if (event === 'renderer-load-failed' || event === 'renderer-unresponsive' ||
+      ((event === 'renderer-exited' || event === 'child-process-exited') && details.reason !== 'clean-exit')) {
+    const raw = details.reason ?? details.code ?? 'unresponsive'
+    reportDiagnosticFailure({ source: 'app', stage: event, error: String(raw) })
+  }
 }
 
 export function registerDiagnostics({
   app, BrowserWindow, dialog, ipcMain, assertMainWindowSender
 }: Pick<MainDeps, 'app' | 'BrowserWindow' | 'dialog' | 'ipcMain' | 'assertMainWindowSender'>): void {
   recordDiagnostic('app-started')
+  const upload = initDiagnosticUpload(app)
+  ipcMain.handle('app:diagnostic-upload-status', (event) => {
+    assertMainWindowSender(event)
+    return upload.status()
+  })
+  ipcMain.handle('app:set-diagnostic-upload', (event, enabled: unknown) => {
+    assertMainWindowSender(event)
+    if (typeof enabled !== 'boolean') throw new Error('诊断设置无效')
+    return upload.setEnabled(enabled)
+  })
+  ipcMain.handle('app:report-illustrator-not-opened', (event) => {
+    assertMainWindowSender(event)
+    if (upload.status().enabled) return reportIllustratorDidNotOpen()
+    return false
+  })
   app.on('web-contents-created', (_event, contents) => {
     const type = contents.getType()
     contents.on('did-finish-load', () => recordDiagnostic('renderer-loaded', { type }))

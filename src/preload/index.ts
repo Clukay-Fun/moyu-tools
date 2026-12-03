@@ -67,6 +67,9 @@ const api = Object.freeze({
   probeCom: () => ipcRenderer.invoke('com:probe'),
   showComResult: (resultId: unknown) => ipcRenderer.invoke('com:show-result', resultId),
   exportDiagnostics: () => ipcRenderer.invoke('app:export-diagnostics'),
+  getDiagnosticUploadStatus: () => ipcRenderer.invoke('app:diagnostic-upload-status'),
+  setDiagnosticUpload: (enabled: boolean) => ipcRenderer.invoke('app:set-diagnostic-upload', enabled),
+  reportIllustratorNotOpened: () => ipcRenderer.invoke('app:report-illustrator-not-opened'),
 
   // ── 条码（barcode:* / image:save-file）───────────────────────
   saveBarcodeFile: (payload: unknown) => ipcRenderer.invoke('barcode:save-file', payload),
