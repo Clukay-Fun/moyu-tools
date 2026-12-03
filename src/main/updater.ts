@@ -1,13 +1,14 @@
 import { app, net, Notification, shell, type BrowserWindow } from 'electron'
 import { getApplicationVersion } from './appVersion'
 import { findMacRelease, RELEASES_PAGE } from './macReleaseUpdate'
+import { checkMacSignedUpdate, hasMacSignedUpdate, installMacSignedUpdate } from './macSignedUpdate'
 import updater, { type ProgressInfo, type UpdateInfo } from 'electron-updater'
 const { autoUpdater } = updater
 import { readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-// Windows 安装版应用内更新；Mac 安装版从 GitHub 下载 DMG。
+// Windows 安装版通过 NSIS 更新；签名 Mac 安装版通过 Sparkle 更新。
 // 开发模式与便携版不连接正式更新源：dev 不检查，portable 只提示手动下载。
 //
 // 安装时机只由用户决定：下载完成后保持 downloaded，「稍后安装」后正常退出也不会装
@@ -51,6 +52,7 @@ type UpdateStatus =
 interface UpdateState {
   status: UpdateStatus
   manualDownload: boolean
+  signedMacUpdate: boolean
   currentVersion: string
   availableVersion: string | null
   releaseNotes: string | null
@@ -82,9 +84,11 @@ let resumingPending = false
 let lastProgressEmit = 0
 let progressEmitTimer: NodeJS.Timeout | null = null
 
+const signedMacUpdate = app.isPackaged && hasMacSignedUpdate()
 const state: UpdateState = {
   status: 'idle',
-  manualDownload: process.platform === 'darwin' && app.isPackaged,
+  manualDownload: process.platform === 'darwin' && app.isPackaged && !signedMacUpdate,
+  signedMacUpdate,
   currentVersion: getApplicationVersion(),
   availableVersion: null,
   releaseNotes: null,
@@ -229,15 +233,20 @@ function unsupportedPatch() {
 }
 
 function doCheck(source: 'manual' | 'startup' = 'manual') {
-  if (!isUpdateable() && !state.manualDownload) return unsupportedPatch()
+  if (!isUpdateable() && !state.manualDownload && !signedMacUpdate) return unsupportedPatch()
   if (checking || downloading || state.status === 'installing') return { ok: false, message: '更新任务正在进行' }
   // 已下载好的更新不要被一次重新检查冲掉安装入口
   if (state.status === 'downloaded') return { ok: false, message: '更新已下载，可在设置中重启安装' }
   checking = true
   checkSource = source
   patch({ status: 'checking', message: null, errorDetail: null, errorStage: null })
-  const request = state.manualDownload
-    ? findMacRelease((url, options) => net.fetch(url, options), state.currentVersion, process.arch).then((release) => {
+  const macCheck = signedMacUpdate
+    ? checkMacSignedUpdate()
+    : state.manualDownload
+      ? findMacRelease((url, options) => net.fetch(url, options), state.currentVersion, process.arch)
+      : null
+  const request = macCheck
+    ? macCheck.then((release) => {
         const prompt = release && (source === 'manual' || release.version !== prefs.skippedVersion)
         patch({
           status: release ? 'available' : 'up-to-date',
@@ -257,7 +266,44 @@ function doCheck(source: 'manual' | 'startup' = 'manual') {
   return { ok: true }
 }
 
+function startSignedMacInstall() {
+  const version = state.availableVersion
+  if (downloading || state.status === 'installing') return { ok: false, message: '更新任务正在进行' }
+  if (!version || !['available', 'error'].includes(state.status)) {
+    return { ok: false, message: '当前没有可安装的更新' }
+  }
+  downloading = true
+  patch({ status: 'downloading', progress: null, message: null, errorDetail: null, errorStage: null })
+  setTaskbarProgress()
+  let installing = false
+  const startedAt = Date.now()
+  void installMacSignedUpdate(version, (event) => {
+    if (event.type === 'progress') {
+      const { transferred, total } = event
+      patchProgress({
+        transferred, total,
+        percent: total > 0 ? Math.min(100, Math.floor(transferred / total * 100)) : 0,
+        bytesPerSecond: transferred * 1000 / Math.max(1000, Date.now() - startedAt)
+      })
+    } else if (event.type === 'verifying') {
+      patch({ message: '正在验证更新签名并准备安装…' })
+    } else if (event.type === 'installing') {
+      installing = true
+      savePrefs({ installingVersion: version, installingFrom: state.currentVersion, installingNotes: '' })
+      patch({ status: 'installing', progress: null, message: null })
+      setTaskbarProgress()
+    }
+  }).then(() => {
+    if (!installing) throw new Error('更新已不可用，请重新检查')
+  }).catch((error) => {
+    if (installing) savePrefs({ installingVersion: undefined, installingFrom: undefined, installingNotes: undefined })
+    fail(installing ? 'install' : 'download', error, 'Mac 更新失败')
+  }).finally(() => { downloading = false })
+  return { ok: true }
+}
+
 function startDownload(resume = false) {
+  if (signedMacUpdate) return startSignedMacInstall()
   if (!isUpdateable()) return unsupportedPatch()
   if (downloading || state.status === 'installing') return { ok: false, message: '更新正在下载' }
   if (!state.availableVersion || (state.status !== 'available' && state.status !== 'error')) {
@@ -402,13 +448,13 @@ export function initUpdater(windowGetter: () => BrowserWindow | null): void {
     fail(stage, err, stage === 'download' ? '下载失败' : stage === 'install' ? '启动安装失败' : '更新过程出错')
   })
 
-  if (!isUpdateable() && !state.manualDownload) {
+  if (!isUpdateable() && !state.manualDownload && !signedMacUpdate) {
     // 「上次更新没有完成」比「不支持自动更新」更要紧，留着它
     if (state.errorStage !== 'install') unsupportedPatch()
     return
   }
   // 主窗可交互约 5 秒后后台检查；不阻塞启动。
-  if (prefs.autoCheck) setTimeout(() => doCheck('startup'), 5000)
+  if (prefs.autoCheck && state.errorStage !== 'install') setTimeout(() => doCheck('startup'), 5000)
   else if (state.status !== 'error') patch({ status: 'idle' })
 }
 

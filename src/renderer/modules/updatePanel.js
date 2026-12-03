@@ -156,7 +156,7 @@ export function initUpdatePanel({
     switch (s.status) {
       case 'checking': return '正在检查更新…'
       case 'available': return `发现新版本 v${s.availableVersion}`
-      case 'downloading': return `正在下载 v${s.availableVersion}…`
+      case 'downloading': return s.message || `正在下载 v${s.availableVersion}…`
       case 'downloaded': return `v${s.availableVersion} 已下载完成`
       case 'installing': return `正在启动安装 v${s.availableVersion}…`
       case 'up-to-date': return '已是最新版本'
@@ -204,7 +204,9 @@ export function initUpdatePanel({
 
   function hintFor(s) {
     if (s.status === 'available' && s.manualDownload) return '从 GitHub 下载 DMG 后，将应用拖到「应用程序」并选择替换。'
-    if (s.status === 'downloading') return '可以继续使用软件，下载在后台进行。'
+    if (s.status === 'downloading') {
+      return s.signedMacUpdate ? '验证完成后将安装更新并重启。' : '可以继续使用软件，下载在后台进行。'
+    }
     if (s.status === 'downloaded') return '更新已准备就绪，可以选择重启安装。选择稍后安装不会在正常退出时自动安装。'
     if (s.status === 'installing') return '软件即将退出并安装新版本，完成后会自动重新打开。'
     return ''
@@ -234,7 +236,7 @@ export function initUpdatePanel({
     // 有明确下一步（下载 / 安装 / 重试）时用主按钮样式
     p.classList.toggle('m-btn--primary', ['available', 'downloaded', 'error'].includes(s.status))
     switch (s.status) {
-      case 'available': p.textContent = s.manualDownload ? '前往 GitHub 下载' : '下载更新'; break
+      case 'available': p.textContent = s.manualDownload ? '前往 GitHub 下载' : s.signedMacUpdate ? '更新并重启' : '下载更新'; break
       case 'checking': p.textContent = '检查中…'; p.disabled = true; break
       case 'downloading': p.textContent = '下载中…'; p.disabled = true; break
       case 'downloaded': p.textContent = '立即重启安装'; break
@@ -276,7 +278,7 @@ export function initUpdatePanel({
       ? `当前版本 v${s.currentVersion}。下载 DMG 后，将应用拖到「应用程序」并选择替换。`
       : `当前版本 v${s.currentVersion}，可下载最新版本。`
     el.dialogManual.hidden = Boolean(s.manualDownload)
-    el.dialogDownload.textContent = s.manualDownload ? '前往 GitHub 下载' : '下载更新'
+    el.dialogDownload.textContent = s.manualDownload ? '前往 GitHub 下载' : s.signedMacUpdate ? '更新并重启' : '下载更新'
     const date = fmtDate(s.releaseDate)
     el.dialogDateItem.hidden = !date
     el.dialogDate.textContent = date
@@ -313,7 +315,8 @@ export function initUpdatePanel({
     toastTimer = window.setTimeout(hideToast, TOAST_MS)
   }
 
-  async function downloadUpdate() {
+  async function downloadUpdate(s) {
+    if (s.signedMacUpdate && !(await confirmInstallPreflight())) return
     const result = await window.api.update.download()
     if (!result?.ok) showToast(result?.message || '下载更新失败')
   }
@@ -337,7 +340,7 @@ export function initUpdatePanel({
       return
     }
     if (s.status === 'available' || (s.status === 'error' && s.errorStage === 'download' && s.availableVersion)) {
-      await downloadUpdate()
+      await downloadUpdate(s)
       return
     }
     const result = await window.api.update.check()
@@ -374,7 +377,7 @@ export function initUpdatePanel({
     if (s.status !== 'available' || s.availableVersion !== dialogVersion) return
     el.dialog.close('download')
     if (s.manualDownload) await openReleases()
-    else await downloadUpdate()
+    else await downloadUpdate(s)
   })
   el.dialog?.addEventListener('close', () => {
     if (el.dialog.returnValue !== 'download' && el.dialogSkip.checked && dialogVersion) void window.api.update.skipVersion(dialogVersion)

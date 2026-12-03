@@ -50,13 +50,16 @@ Release 正文使用 `更新内容` 标题，并按有内容的类别列出要�
 - 在包含该版本提交的 `main` 提交上创建并推送 `v<version>` tag，例如 `v2.2.0`。发布工作流只响应 `v*` tag，并会校验 tag、两个包文件中的版本一致，且 tag 对应的提交已进入 `main`。
 - 工作流从最近一个正式 Release 生成中文更新说明，构建 Windows NSIS 安装包，生成 SHA-256 校验文件，校验资产后发布。
 - 修复和小调整递增 patch（如 `2.1.7` → `2.1.8`）；新增用户功能递增 minor（如 `2.1.7` → `2.2.0`）。
-- 应用内下载和安装更新仅支持 Windows 安装版。macOS 试用包可检查更新，并打开 GitHub 发布页供用户下载 DMG。开发运行和便携版需要手动获取正式 Release。
+- Windows 安装版继续使用 NSIS 应用内更新。含 Sparkle 的 macOS 安装版可下载、验签、替换并重启。旧 Mac 试用包需要先手动覆盖安装带 Sparkle 的 DMG。开发运行和便携版需要手动获取正式 Release。
 
-### macOS 试用包
+### Mac 和 Windows 同版本发布
 
-需要提供 macOS 试用包时，在 Apple 芯片 Mac 上从发布标签对应的源代码运行 `npm run build:mac:test`。核对 `release/mac-test/` 下 DMG 中的应用版本和架构，将 DMG 及其 SHA-256 校验文件上传到同版本 Release。文案注明该试用包适用 Apple 芯片、使用临时签名、未经 Apple 公证，应用可检查更新并跳转到发布页，由用户下载和替换应用。
+1. 两端从同一源码版本构建。Windows 在 Windows x64 环境运行 `npm ci` 和 `npm run build:win:nsis`，核对安装包、blockmap 和 `latest.yml`，生成安装包 SHA-256。
+2. Apple 芯片 Mac 上使用 Sparkle 官方发行目录（本版验证版本为 2.10.1）。将 `MOYU_SPARKLE_DIRECTORY` 指向该目录，将 `MOYU_SPARKLE_SIGNING_KEY_FILE` 指向发布机上受保护的 Sparkle 签名种子文件（32 字节的 Base64 文本），再运行 `npm run build:mac:release`。后续发布沿用同一密钥，私钥应离线备份并保留在发布端。
+3. 核对 `release/mac-v<version>/` 中的 DMG、更新 ZIP、已签名的 `moyu-tools-mac-appcast.xml` 和校验文件。DMG 用于首次安装，Sparkle 从 GitHub 上同一 Release 的签名 appcast 获取 ZIP，验证签名后安装。
+4. 在同一个 GitHub Release 草稿上传两端附件，核对 `latest.yml` 和 appcast 指向本次产物，再发布为 Latest。若之后发布 Windows 专版，请把最近有效的已签名 Mac appcast 原样附上，以维持 Mac 更新源。Mac 专版保持正式版本状态并设置 `Latest=false`。
 
-仅有 Mac 资产的 Release 使用正式版本号，保留稳定版状态，并在 GitHub 选择不设为最新发布，避免 Windows 更新器查到缺少 `latest.yml` 的版本。
+DMG 使用临时签名，未经 Apple 公证。旧版首次需要手动覆盖安装；装好带 Sparkle 的版本后，发现下一版即可在应用里点「更新并重启」。
 
 ## 产物命名
 
