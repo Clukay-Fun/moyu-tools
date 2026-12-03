@@ -127,13 +127,16 @@ export function initBarcode({
   }
 
   function setBarcodeExportEnabled(enabled) {
+    const supportsCom = window.api.platform === 'win32'
     saveBarcodeSvgButton.disabled = !enabled
     saveBarcodePngButton.disabled = !enabled
-    saveBarcodeEpsButton.disabled = !enabled
+    saveBarcodeEpsButton.disabled = !enabled || !supportsCom
     copyBarcodeVectorButton.disabled = !enabled
     openBarcodeIllustratorButton.disabled = !enabled
     openBarcodePhotoshopButton.disabled = !enabled
-    copyBarcodeUngroupedButton.disabled = !enabled
+    copyBarcodeUngroupedButton.disabled = !enabled || !supportsCom
+    saveBarcodeEpsButton.title = supportsCom ? '' : '仅 Windows 支持'
+    copyBarcodeUngroupedButton.title = supportsCom ? '' : '仅 Windows 支持'
   }
 
   function setBarcodeBatchExportEnabled(enabled) {
@@ -1238,7 +1241,7 @@ export function initBarcode({
       setBarcodeMessage('内容已改变，请先重新生成条码。', 'error')
       return
     }
-    if (action === 'photoshop') {
+    if (action === 'photoshop' && window.api.platform === 'win32') {
       // 公共 Photoshop 服务在启动时已检测过；明确没装就不必再走一遍 COM 超时
       const photoshop = await window.api.photoshop.getStatus().catch(() => null)
       if (photoshop?.state === 'ready' && !photoshop.installed) {

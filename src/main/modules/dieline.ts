@@ -3,10 +3,10 @@ import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { runComCommand } from './comWorker'
 import type { MainDeps } from '../lib/deps'
+import { openInMacAdobe } from '../lib/macAdobeOpen'
 
 // 刀模发送到 Illustrator：渲染层用与 2D / PDF 同源的路径生成 SVG，
-// 主进程只做数据校验，再交给受控 COM worker 打开（与条码同一条链路）。
-// ⚠ 仅 Windows + 已安装 Illustrator 可用。
+// 主进程校验数据，再由系统交给 Illustrator 打开。
 
 const MAX_SVG_BYTES = 20 * 1024 * 1024
 
@@ -37,6 +37,10 @@ export function registerDielineHandlers({
   ipcMain.handle('dieline:send-illustrator', async (event, payload) => {
     assertMainWindowSender(event)
     const svg = normalizeSvg(payload)
+    if (process.platform === 'darwin') {
+      await openInMacAdobe(app.getPath('temp'), 'illustrator', 'dieline', svg)
+      return { status: 'opened' }
+    }
     const temporaryDirectory = join(app.getPath('temp'), 'moyu-tools-com')
     await mkdir(temporaryDirectory, { recursive: true })
     const inputPath = join(temporaryDirectory, `${randomUUID()}.svg`)

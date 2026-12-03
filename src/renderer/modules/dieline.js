@@ -64,7 +64,7 @@ export function initDieline({ showToast }) {
   const materialSelect = query('#dieline-material')
   const exportButton = query('#dieline-export-pdf')
   const exportAiButton = query('#dieline-export-ai')
-  const isWindows = navigator.userAgent.includes('Windows')
+  const canSendToIllustrator = ['win32', 'darwin'].includes(window.api.platform)
   const exportStatus = query('#dieline-export-status')
   const structureContainer = query('#dieline-structure-params')
   const paramInputs = Object.fromEntries([...page.querySelectorAll('input[data-param]')].map((input) => [input.dataset.param, input]))
@@ -323,7 +323,7 @@ export function initDieline({ showToast }) {
     currentModel = result.model
     empty.hidden = true
     exportButton.disabled = exporting
-    exportAiButton.disabled = exporting || !isWindows
+    exportAiButton.disabled = exporting || !canSendToIllustrator
     renderSizes(currentModel)
     syncDimensionInputs()
     if (!exporting) {
@@ -408,7 +408,7 @@ export function initDieline({ showToast }) {
     } finally {
       exporting = false
       exportButton.disabled = !currentModel
-      exportAiButton.disabled = !currentModel || !isWindows
+      exportAiButton.disabled = !currentModel || !canSendToIllustrator
       if (destination?.id) void window.api.releasePdfOutput(destination.id)
     }
   }
@@ -416,9 +416,9 @@ export function initDieline({ showToast }) {
   // 与条码相同：渲染层出 SVG → 主进程 → Illustrator 打开，不自动保存文件。
   async function exportAi() {
     if (!currentModel || exporting) return
-    if (!isWindows) {
+    if (!canSendToIllustrator) {
       exportStatus.classList.add('error')
-      exportStatus.textContent = '发送到 Illustrator 仅 Windows + Illustrator 可用'
+      exportStatus.textContent = '发送到 Illustrator 仅在 Windows 和 macOS 上可用'
       return
     }
     const snapshot = currentModel
@@ -443,7 +443,7 @@ export function initDieline({ showToast }) {
     } finally {
       exporting = false
       exportButton.disabled = !currentModel
-      exportAiButton.disabled = !currentModel || !isWindows
+      exportAiButton.disabled = !currentModel || !canSendToIllustrator
     }
   }
 
@@ -571,7 +571,7 @@ export function initDieline({ showToast }) {
   query('#dieline-3d-retry').addEventListener('click', () => { stageError.hidden = true; void updatePreview() })
   exportButton.addEventListener('click', exportPdf)
   exportAiButton.addEventListener('click', exportAi)
-  if (!isWindows) exportAiButton.title = '发送到 Illustrator 需 Windows + Adobe Illustrator'
+  if (!canSendToIllustrator) exportAiButton.title = '发送到 Illustrator 需要 Windows 或 macOS'
 
   fillForm()
   renderPresets()

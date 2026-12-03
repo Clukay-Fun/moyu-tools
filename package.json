@@ -13,6 +13,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "build:icon": "node scripts/generate-icon.mjs",
+    "build:mac:test": "npm run build && electron-builder --mac dmg --arm64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false -c.directories.output=release/mac-test",
     "build:tools:win": "powershell -ExecutionPolicy Bypass -File scripts/download-ffmpeg-win.ps1",
     "build:win": "npm run build:icon && npm run build:tools:win && npm run build && electron-builder --win nsis --x64 --publish=never",
     "build:win:nsis": "npm run build:icon && npm run build:tools:win && npm run build && electron-builder --win nsis --x64 --publish=never",
@@ -100,6 +101,8 @@
       "icon": "build/icon.ico"
     },
     "mac": {
+      "artifactName": "moyu-tools-v${version}-mac-${arch}.${ext}",
+      "icon": "assets/app-icon-macos.png",
       "extraResources": [
         {
           "from": "native",

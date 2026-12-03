@@ -66,6 +66,7 @@ const api = Object.freeze({
   // ── Office / Adobe COM 联动基础设施（com:*）──────────────────
   probeCom: () => ipcRenderer.invoke('com:probe'),
   showComResult: (resultId: unknown) => ipcRenderer.invoke('com:show-result', resultId),
+  exportDiagnostics: () => ipcRenderer.invoke('app:export-diagnostics'),
 
   // ── 条码（barcode:* / image:save-file）───────────────────────
   saveBarcodeFile: (payload: unknown) => ipcRenderer.invoke('barcode:save-file', payload),

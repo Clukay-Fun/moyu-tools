@@ -2788,6 +2788,21 @@ if (aboutPlatform) {
   aboutPlatform.textContent = ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[document.body.dataset.platform] ?? '—'
 }
 
+{
+  const button = document.querySelector('#export-app-diagnostics')
+  button?.addEventListener('click', async () => {
+    button.disabled = true
+    try {
+      const result = await window.api.exportDiagnostics()
+      if (result.status === 'saved') showToast('诊断日志已保存')
+    } catch (error) {
+      showToast(`导出诊断日志失败：${cleanIpcError(error?.message ?? error)}`)
+    } finally {
+      button.disabled = false
+    }
+  })
+}
+
 window.api.getAppInfo().then((info) => {
   brandSettings.setVersion(info.version)
   document.querySelector('#app-version').textContent = `v${info.version}`

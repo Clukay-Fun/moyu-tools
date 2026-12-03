@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { loadSharp } from '../lib/lazyModules'
+import { openInMacAdobe } from '../lib/macAdobeOpen'
 import { assertOutputFile, sanitizeFileBaseName } from '../lib/outputPath'
 import { registerComResult, runComCommand } from './comWorker'
 import { showOpenDialogFor, showSaveDialogFor, type MainDeps } from '../lib/deps'
@@ -179,6 +180,11 @@ export function registerBarcodeHandlers({
   ipcMain.handle('barcode:open-illustrator', async (event, payload) => {
     assertMainWindowSender(event)
     const normalized = normalizeBarcodeData('svg', payload?.data)
+    if (Buffer.byteLength(normalized.data) > 20 * 1024 * 1024) throw new Error('条码 SVG 超过 20 MB')
+    if (process.platform === 'darwin') {
+      await openInMacAdobe(app.getPath('temp'), 'illustrator', 'barcode', normalized.data)
+      return { status: 'opened' }
+    }
     const temporaryDirectory = join(app.getPath('temp'), 'moyu-tools-com')
     await mkdir(temporaryDirectory, { recursive: true })
     const inputPath = join(temporaryDirectory, `${randomUUID()}.svg`)
@@ -194,10 +200,15 @@ export function registerBarcodeHandlers({
   ipcMain.handle('barcode:open-photoshop', async (event, payload) => {
     assertMainWindowSender(event)
     const normalized = normalizeBarcodeData('png', payload?.data)
+    const png = await withBarcodePngDensity(normalized.data, normalized.fileType, payload?.density)
+    if (process.platform === 'darwin') {
+      await openInMacAdobe(app.getPath('temp'), 'photoshop', 'barcode', png)
+      return { status: 'opened' }
+    }
     const temporaryDirectory = join(app.getPath('temp'), 'moyu-tools-com')
     await mkdir(temporaryDirectory, { recursive: true })
     const inputPath = join(temporaryDirectory, `${randomUUID()}.png`)
-    await writeFile(inputPath, await withBarcodePngDensity(normalized.data, normalized.fileType, payload?.density))
+    await writeFile(inputPath, png)
     try {
       await runComCommand({ app, utilityProcess }, event, 'photoshop-open', { inputPath }, { timeoutMs: 10 * 60 * 1000 })
       return { status: 'opened' }

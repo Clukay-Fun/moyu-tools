@@ -17,6 +17,7 @@ import { getApplicationVersion } from './appVersion'
 import { registerBoardHandlers } from './modules/board'
 import { registerComWorkerHandlers, terminateComWorker } from './modules/comWorker'
 import { registerBarcodeHandlers } from './modules/barcode'
+import { recordDiagnostic, registerDiagnostics } from './modules/diagnostics'
 import { registerIllustratorHandlers } from './modules/illustrator'
 import { bindOwnerSessionCleanup, registerDropAndOfficeHandlers } from './modules/dropAndOffice'
 import { registerDielineHandlers } from './modules/dieline'
@@ -54,6 +55,7 @@ function recordStartupReady() {
   if (startupReported) return
   startupReported = true
   const elapsed = Date.now() - startupBootEpoch
+  recordDiagnostic('startup-ready', { elapsedMs: elapsed })
   console.log(`startup-ready: ${elapsed}ms`)
   try {
     const logPath = join(app.getPath('userData'), 'startup-log.txt')
@@ -350,6 +352,7 @@ registerComWorkerHandlers({ ipcMain, shell, app, utilityProcess, assertMainWindo
 
 // 条码/图片文件保存 IPC（barcode:* / image:save-file）已拆到 ./modules/barcode.ts。
 registerBarcodeHandlers({ ipcMain, dialog, BrowserWindow, clipboard, app, utilityProcess, assertMainWindowSender })
+registerDiagnostics({ ipcMain, dialog, BrowserWindow, app, assertMainWindowSender })
 
 // 公共 Photoshop 服务（photoshop:*）：条码与「定制」共用，启动后后台检测一次。
 registerPhotoshopHandlers(assertMainWindowSender)

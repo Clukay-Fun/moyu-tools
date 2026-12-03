@@ -11,15 +11,6 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body data-theme="light" data-bg="classic" data-motion="off">
-    <!-- 默认头像：本地内联 SVG，不依赖网络；主题色随 --accent 变化 -->
-    <svg class="profile-avatar-sprite" width="0" height="0" aria-hidden="true" focusable="false">
-      <symbol id="ic-default-avatar" viewBox="0 0 40 40">
-        <circle cx="20" cy="20" r="20" fill="var(--accent)" />
-        <circle cx="20" cy="15" r="6.5" fill="#fff" fill-opacity=".94" />
-        <path d="M7.5 35c1.3-6.4 6.3-10.2 12.5-10.2S31.2 28.6 32.5 35Z" fill="#fff" fill-opacity=".94" />
-      </symbol>
-    </svg>
-
     <div class="window-shell">
       <!-- 自定义背景图片：只在「自定义背景图片」样式下显示；模糊和遮罩只作用在这一层 -->
       <div class="bg-image" aria-hidden="true"></div>
@@ -99,7 +90,7 @@
                 aria-haspopup="menu"
                 aria-expanded="false"
               >
-                <svg class="profile-avatar-default" aria-hidden="true" focusable="false"><use href="#ic-default-avatar"></use></svg>
+                <img class="profile-avatar-default" src="../../assets/app-icon.png" alt="" />
                 <img class="profile-avatar-image" id="profile-avatar-image" alt="" hidden />
               </button>
             </div>
@@ -965,7 +956,7 @@
                           <span class="setting-label">个人头像<small>显示在一级栏左下角，点击可打开设置与反馈菜单</small></span>
                           <div class="setting-row-control">
                             <span class="profile-avatar-preview" id="settings-avatar-preview" aria-hidden="true">
-                              <svg class="profile-avatar-default" focusable="false"><use href="#ic-default-avatar"></use></svg>
+                              <img class="profile-avatar-default" src="../../assets/app-icon.png" alt="" />
                               <img class="profile-avatar-image" id="settings-avatar-image" alt="" hidden />
                             </span>
                             <button class="m-btn m-btn--md" id="profile-choose-avatar" type="button">更换头像</button>
@@ -1289,6 +1280,10 @@
                         <div class="setting-row"><span class="setting-label">运行平台</span><b class="setting-value" id="about-platform">—</b></div>
                         <div class="setting-row"><span class="setting-label">运行方式</span><b class="setting-value">Electron · 本地处理</b></div>
                         <div class="setting-row"><span class="setting-label">作者</span><b class="setting-value">Clukay</b></div>
+                        <div class="setting-row" id="app-diagnostics-row">
+                          <span class="setting-label">诊断<small>包含本次启动、窗口状态、进程异常和联动结果。可保存到本机并手动分享</small></span>
+                          <button class="m-btn m-btn--md" id="export-app-diagnostics" type="button">导出日志</button>
+                        </div>
                         <div class="setting-row">
                           <span class="setting-label">GitHub 开源项目<small>查看源码、提交反馈或 Star 项目</small></span>
                           <button class="m-btn m-btn--md" id="open-github" type="button">

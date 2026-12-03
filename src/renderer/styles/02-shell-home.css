@@ -550,23 +550,23 @@ body[data-fullscreen="true"] .topbar {
   object-fit: cover;
 }
 
+.profile-avatar-default {
+  border-radius: 0;
+  object-fit: contain;
+}
+
 .profile-avatar :is(.profile-avatar-default, .profile-avatar-image) {
   width: 32px;
   height: 32px;
 }
 
-.profile-avatar.has-image .profile-avatar-default {
+:is(.profile-avatar, .profile-avatar-preview).has-image .profile-avatar-default {
   display: none;
 }
 
 .profile-avatar-image[hidden],
 .profile-avatar-default[hidden] {
   display: none;
-}
-
-.profile-avatar-sprite {
-  position: absolute;
-  overflow: hidden;
 }
 
 .profile-avatar-preview {
