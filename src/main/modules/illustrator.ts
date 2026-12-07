@@ -1,3 +1,4 @@
+import { exportMacIllustratorPdf } from '../lib/macIllustratorPdf'
 import { openMacAdobeDocument } from '../lib/macAdobeOpen'
 import { randomUUID } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
@@ -164,7 +165,7 @@ export function registerIllustratorHandlers({
     if (!ids.length || ids.length > 500) {
       throw new Error('请选择 1–500 个 Illustrator 文件')
     }
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' && payload.action !== 'standard-pdf') {
       if (payload.action !== 'open' || ids.length !== 1) throw new Error('请选择一个 AI 文件在 Illustrator 中打开')
       const input = illustratorSession(event, ids[0])
       await openMacAdobeDocument('illustrator', 'illustrator-module', input.path)
@@ -214,6 +215,21 @@ export function registerIllustratorHandlers({
     const taskId = randomUUID()
     activeIllustratorTasks.set(event.sender.id, taskId)
     try {
+      if (process.platform === 'darwin') {
+        const outputs = []
+        const failures = []
+        for (const [index, file] of files.entries()) {
+          if (event.sender.isDestroyed()) break
+          event.sender.send('illustrator:progress', { total: files.length, completed: index, message: `正在导出 ${file.name}` })
+          try {
+            await exportMacIllustratorPdf(file.inputPath, file.outputPath)
+            outputs.push(registerComResult(event.sender.id, file.outputPath))
+          } catch (error) {
+            failures.push({ id: inputs[index].id, name: file.name, reason: messageOf(error) })
+          }
+        }
+        return { status: 'completed', outputs, failures }
+      }
       const result: { outputs: { outputPath: string; name: string }[] } = await runComCommand(
         { app, utilityProcess },
         event,

@@ -41,10 +41,9 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
 
   const macOpen = window.api.platform === 'darwin'
   if (macOpen) {
-    illustratorRunButton.lastChild.textContent = '在 Illustrator 中打开'
-    illustratorModeButtons[0].closest('.illustrator-config-group').hidden = true
-    illustratorSameDirectory.closest('label').hidden = true
-    illustratorOpenOutputButton.hidden = true
+    illustratorModeButtons.forEach(button => {
+      button.hidden = !['standard-pdf', 'open'].includes(button.dataset.illustratorAction)
+    })
   }
 
   function illustratorFileSize(bytes) {
@@ -98,7 +97,7 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
     const completed = illustratorState.inputs.filter((file) => ['完成', '已发送'].includes(illustratorState.statuses.get(file.id))).length
     const failed = illustratorState.inputs.filter((file) => illustratorState.statuses.get(file.id) === '失败').length
     illustratorProgressSummary.textContent = hasFiles
-      ? `${illustratorState.inputs.length} 个文件 · ${macOpen ? '已发送' : '已完成'} ${completed} 个 · 失败 ${failed} 个`
+      ? `${illustratorState.inputs.length} 个文件 · ${macOpen && illustratorSelectedAction === 'open' ? '已发送' : '已完成'} ${completed} 个 · 失败 ${failed} 个`
       : '0 个文件 · 等待任务'
     illustratorAddFilesButton.disabled = illustratorState.busy
     illustratorAddFolderButton.disabled = illustratorState.busy
@@ -110,6 +109,12 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
       button.setAttribute('aria-checked', String(selected))
       button.disabled = illustratorState.busy
     })
+    if (macOpen) {
+      const opening = illustratorSelectedAction === 'open'
+      illustratorSameDirectory.closest('label').hidden = opening
+      illustratorOpenOutputButton.hidden = opening
+      illustratorRunButton.lastChild.textContent = opening ? '在 Illustrator 中打开' : '导出 PDF'
+    }
     illustratorRunButton.disabled = illustratorState.busy || !hasFiles
     illustratorRunButton.hidden = illustratorState.busy
     illustratorStopButton.hidden = macOpen || !illustratorState.busy
@@ -149,7 +154,7 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
     illustratorProgressFill.style.width = '0%'
     illustratorProgressText.textContent = '正在启动 Illustrator…'
     renderIllustratorFiles()
-    if (macOpen) {
+    if (macOpen && action === 'open') {
       let sent = 0
       try {
         for (const [index, file] of illustratorState.inputs.entries()) {
@@ -189,7 +194,14 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
         illustratorProgressText.textContent = `已完成 ${result.outputs.length} / ${illustratorState.inputs.length}`
         illustratorOpenOutputButton.disabled = result.outputs.length === 0
         appendIllustratorLog(`${actionLabel}完成，已生成 ${result.outputs.length} 个文件。`)
-        showToast(`${actionLabel}完成`)
+        for (const failure of result.failures || []) {
+          illustratorState.statuses.set(failure.id, '失败')
+          appendIllustratorLog(`${failure.name}：${failure.reason}`)
+        }
+        if (result.failures?.length) {
+          illustratorProgressText.textContent = `已导出 ${result.outputs.length} 个，失败 ${result.failures.length} 个`
+        }
+        showToast(result.failures?.length ? illustratorProgressText.textContent : `${actionLabel}完成`)
       } else {
         // 已经完成的文件不倒退成"已取消"；还没轮到、或正卡在"处理中"的
         // （批处理其实是整批一次性发给 COM worker，一旦停止不会再继续处理
