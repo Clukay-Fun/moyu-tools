@@ -1,3 +1,4 @@
+import { openMacAdobeDocument } from '../lib/macAdobeOpen'
 import { randomUUID } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
@@ -162,6 +163,12 @@ export function registerIllustratorHandlers({
     const ids = Array.isArray(payload?.inputIds) ? payload.inputIds : []
     if (!ids.length || ids.length > 500) {
       throw new Error('请选择 1–500 个 Illustrator 文件')
+    }
+    if (process.platform === 'darwin') {
+      if (payload.action !== 'open' || ids.length !== 1) throw new Error('请选择一个 AI 文件在 Illustrator 中打开')
+      const input = illustratorSession(event, ids[0])
+      await openMacAdobeDocument('illustrator', 'illustrator-module', input.path)
+      return { status: 'handed-off', outputs: [] }
     }
     const action = ['standard-pdf', 'minimal-pdf', 'outline'].includes(payload?.action)
       ? payload.action

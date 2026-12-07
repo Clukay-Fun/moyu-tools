@@ -28,7 +28,7 @@ function parseReport(input) {
       !Object.hasOwn(stages, stage) || !stages[stage].test(error)) return null
   const validSource = stage.startsWith('renderer-') || stage === 'child-process-exited'
     ? source === 'app'
-    : ['barcode', 'dieline'].includes(source) && (stage !== 'photoshop' || source === 'barcode')
+    : ['barcode', 'dieline', 'illustrator-module'].includes(source) && (stage !== 'photoshop' || source === 'barcode')
   return validSource ? { version, system, source, stage, error } : null
 }
 

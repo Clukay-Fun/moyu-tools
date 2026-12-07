@@ -39,6 +39,14 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
   }
   let illustratorSelectedAction = 'standard-pdf'
 
+  const macOpen = window.api.platform === 'darwin'
+  if (macOpen) {
+    illustratorRunButton.lastChild.textContent = '在 Illustrator 中打开'
+    illustratorModeButtons[0].closest('.illustrator-config-group').hidden = true
+    illustratorSameDirectory.closest('label').hidden = true
+    illustratorOpenOutputButton.hidden = true
+  }
+
   function illustratorFileSize(bytes) {
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
     return `${(bytes / 1024 / 1024).toFixed(2)} MB`
@@ -62,7 +70,7 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
       const status = document.createElement('span')
       const remove = document.createElement('button')
       const currentStatus = illustratorState.statuses.get(file.id) || '待处理'
-      const statusClass = currentStatus === '完成' ? 'success'
+      const statusClass = ['完成', '已发送'].includes(currentStatus) ? 'success'
         : currentStatus === '处理中' ? 'busy'
         : currentStatus === '失败' ? 'error'
         : currentStatus === '已取消' ? 'cancelled'
@@ -87,10 +95,10 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
     })
 
     const hasFiles = illustratorState.inputs.length > 0
-    const completed = illustratorState.inputs.filter((file) => illustratorState.statuses.get(file.id) === '完成').length
+    const completed = illustratorState.inputs.filter((file) => ['完成', '已发送'].includes(illustratorState.statuses.get(file.id))).length
     const failed = illustratorState.inputs.filter((file) => illustratorState.statuses.get(file.id) === '失败').length
     illustratorProgressSummary.textContent = hasFiles
-      ? `${illustratorState.inputs.length} 个文件 · 已完成 ${completed} 个 · 失败 ${failed} 个`
+      ? `${illustratorState.inputs.length} 个文件 · ${macOpen ? '已发送' : '已完成'} ${completed} 个 · 失败 ${failed} 个`
       : '0 个文件 · 等待任务'
     illustratorAddFilesButton.disabled = illustratorState.busy
     illustratorAddFolderButton.disabled = illustratorState.busy
@@ -104,7 +112,7 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
     })
     illustratorRunButton.disabled = illustratorState.busy || !hasFiles
     illustratorRunButton.hidden = illustratorState.busy
-    illustratorStopButton.hidden = !illustratorState.busy
+    illustratorStopButton.hidden = macOpen || !illustratorState.busy
     illustratorStopButton.disabled = !illustratorState.busy
   }
 
@@ -141,6 +149,30 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
     illustratorProgressFill.style.width = '0%'
     illustratorProgressText.textContent = '正在启动 Illustrator…'
     renderIllustratorFiles()
+    if (macOpen) {
+      let sent = 0
+      try {
+        for (const [index, file] of illustratorState.inputs.entries()) {
+          illustratorState.statuses.set(file.id, '处理中')
+          renderIllustratorFiles()
+          try {
+            await window.api.runIllustratorTask({ action: 'open', inputIds: [file.id] })
+            illustratorState.statuses.set(file.id, '已发送')
+            sent++
+          } catch (error) {
+            illustratorState.statuses.set(file.id, '失败')
+            appendIllustratorLog(`${file.name}：${cleanIpcError(error?.message ?? error)}`)
+          }
+          illustratorProgressFill.style.width = `${(index + 1) / illustratorState.inputs.length * 100}%`
+        }
+        illustratorProgressText.textContent = `已向 Illustrator 发送 ${sent} / ${illustratorState.inputs.length} 个文件`
+        appendIllustratorLog(illustratorProgressText.textContent)
+      } finally {
+        illustratorState.busy = false
+        renderIllustratorFiles()
+      }
+      return
+    }
     const actionLabel = illustratorModeLabels[action]
     appendIllustratorLog(`开始${actionLabel}，共 ${illustratorState.inputs.length} 个文件。`)
 

@@ -16,7 +16,7 @@ type InstalledApp = { path: string; bundleId: string; version: string | null }
 type Attempt = {
   time: string
   target: AdobeTarget
-  source: 'barcode' | 'dieline'
+  source: 'barcode' | 'dieline' | 'illustrator-module'
   method: 'bundle-id' | 'app-path' | 'prepare-file' | 'user-report'
   application: string
   result: 'handed-off' | 'failed'
@@ -121,7 +121,7 @@ async function tryOpen(
     const failure = error as { stderr?: string; code?: string | number; killed?: boolean }
     const detail = failure.stderr?.trim() || (failure.killed ? 'Open command timed out' : `Exit code: ${failure.code ?? 'unknown'}`)
     attempt.result = 'failed'
-    attempt.detail = redactPath(detail.replaceAll(inputPath, `<临时文件>/${basename(inputPath)}`)).slice(0, 1200)
+    attempt.detail = redactPath(detail.replaceAll(inputPath, source === 'illustrator-module' ? '<AI 文件>' : `<临时文件>/${basename(inputPath)}`)).slice(0, 1200)
     return detail
   } finally {
     rememberAttempt(attempt)
@@ -137,6 +137,26 @@ async function pruneOldTransfers(root: string): Promise<void> {
       await rm(path, { recursive: true, force: true }).catch(() => {})
     }
   }
+}
+
+export async function openMacAdobeDocument(target: AdobeTarget, source: Attempt['source'], inputPath: string): Promise<void> {
+  const application = applications[target]
+  const installed = (await findAdobeApps(target))
+    .filter((entry) => entry.bundleId.toLowerCase() === application.bundleId.toLowerCase())
+  // 用已确认的安装路径避免 Launch Services 选到另一份旧安装。
+  for (const entry of installed) {
+    if (await tryOpen(target, source, inputPath, entry.path) === null) return
+  }
+  const detail = await tryOpen(target, source, inputPath)
+  if (detail === null) return
+  // 应用可能装在常规目录之外，仍可由 Launch Services 按标识找到。
+  const notFound = /unable to find application|LSCopyApplicationURLsForBundleIdentifier\(\) failed|kLSApplicationNotFoundErr|-10814/i.test(detail)
+  if (installed.length === 0 && notFound) {
+    reportDiagnosticFailure({ source, stage: target, error: 'application-not-found' })
+    throw new Error(`没有找到 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
+  }
+  reportDiagnosticFailure({ source, stage: target, error: 'system-open-failed' })
+  throw new Error(`macOS 未能将文件交给 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
 }
 
 export async function openInMacAdobe(
@@ -156,22 +176,7 @@ export async function openInMacAdobe(
     const inputPath = join(transfer, `${name}.${application.extension}`)
     await writeFile(inputPath, data, { mode: 0o600 })
     prepared = true
-    const installed = (await findAdobeApps(target))
-      .filter((entry) => entry.bundleId.toLowerCase() === application.bundleId.toLowerCase())
-    // 用已确认的安装路径避免 Launch Services 选到另一份旧安装。
-    for (const entry of installed) {
-      if (await tryOpen(target, name, inputPath, entry.path) === null) return
-    }
-    const detail = await tryOpen(target, name, inputPath)
-    if (detail === null) return
-    // 应用可能装在常规目录之外，仍可由 Launch Services 按标识找到。
-    const notFound = /unable to find application|LSCopyApplicationURLsForBundleIdentifier\(\) failed|kLSApplicationNotFoundErr|-10814/i.test(detail)
-    if (installed.length === 0 && notFound) {
-      reportDiagnosticFailure({ source: name, stage: target, error: 'application-not-found' })
-      throw new Error(`没有找到 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
-    }
-    reportDiagnosticFailure({ source: name, stage: target, error: 'system-open-failed' })
-    throw new Error(`macOS 未能将文件交给 Adobe ${application.name}。请在「设置 → 更新与关于」导出诊断日志。`)
+    await openMacAdobeDocument(target, name, inputPath)
   } catch (error) {
     if (transfer) await rm(transfer, { recursive: true, force: true }).catch(() => {})
     if (!prepared) {
