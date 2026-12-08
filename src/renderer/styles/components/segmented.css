@@ -11,7 +11,7 @@
    尺寸：默认 32 · m-segmented--sm 28。各项等宽，最多 5 项；整体宽度由页面决定。 */
 .m-segmented {
   --_h: var(--seg-h-md);
-  --_n: 2;
+  --_n: 1;
   --_i: 0;
   position: relative;
   display: inline-grid;
@@ -40,15 +40,17 @@
   transition: transform var(--dur-spring-land) var(--ease-spring-land);
 }
 
-.m-segmented:has(> :nth-child(3):last-child) { --_n: 3; }
-.m-segmented:has(> :nth-child(4):last-child) { --_n: 4; }
-.m-segmented:has(> :nth-child(5):last-child) { --_n: 5; }
+/* Grid 只给可见按钮分列，滑块的宽度和序号也按同一组按钮计算。 */
+.m-segmented:has(> :nth-child(2 of button:not([hidden]))) { --_n: 2; }
+.m-segmented:has(> :nth-child(3 of button:not([hidden]))) { --_n: 3; }
+.m-segmented:has(> :nth-child(4 of button:not([hidden]))) { --_n: 4; }
+.m-segmented:has(> :nth-child(5 of button:not([hidden]))) { --_n: 5; }
 
-.m-segmented:has(> :is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active))::before { opacity: 1; }
-.m-segmented:has(> :nth-child(2):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 1; }
-.m-segmented:has(> :nth-child(3):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 2; }
-.m-segmented:has(> :nth-child(4):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 3; }
-.m-segmented:has(> :nth-child(5):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 4; }
+.m-segmented:has(> button:not([hidden]):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active))::before { opacity: 1; }
+.m-segmented:has(> :nth-child(2 of button:not([hidden])):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 1; }
+.m-segmented:has(> :nth-child(3 of button:not([hidden])):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 2; }
+.m-segmented:has(> :nth-child(4 of button:not([hidden])):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 3; }
+.m-segmented:has(> :nth-child(5 of button:not([hidden])):is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .is-active)) { --_i: 4; }
 
 .m-segmented > button {
   position: relative;
