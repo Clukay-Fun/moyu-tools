@@ -1,4 +1,4 @@
-import { exportMacIllustratorPdf } from '../lib/macIllustratorPdf'
+import { exportMacIllustratorFile } from '../lib/macIllustratorExport'
 import { openMacAdobeDocument } from '../lib/macAdobeOpen'
 import { randomUUID } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
@@ -24,6 +24,7 @@ interface IllustratorInput {
 export type IllustratorInputInfo = Pick<IllustratorInput, 'id' | 'name' | 'size'>
 
 const illustratorInputSessions = new Map<string, IllustratorInput>()
+const cancelledMacTasks = new Set<string>()
 const activeIllustratorTasks = new Map<number, string>()
 
 function illustratorSession(event: IpcMainInvokeEvent, inputId: string) {
@@ -165,8 +166,8 @@ export function registerIllustratorHandlers({
     if (!ids.length || ids.length > 500) {
       throw new Error('请选择 1–500 个 Illustrator 文件')
     }
-    if (process.platform === 'darwin' && payload.action !== 'standard-pdf') {
-      if (payload.action !== 'open' || ids.length !== 1) throw new Error('请选择一个 AI 文件在 Illustrator 中打开')
+    if (process.platform === 'darwin' && payload?.action === 'open') {
+      if (ids.length !== 1) throw new Error('请选择一个 AI 文件在 Illustrator 中打开')
       const input = illustratorSession(event, ids[0])
       await openMacAdobeDocument('illustrator', 'illustrator-module', input.path)
       return { status: 'handed-off', outputs: [] }
@@ -179,7 +180,7 @@ export function registerIllustratorHandlers({
       throw new Error('已有 Illustrator 任务正在执行')
     }
 
-    const inputs = ids.map((id: string) => illustratorSession(event, id))
+    const inputs: IllustratorInput[] = ids.map((id: string) => illustratorSession(event, id))
     let outputDirectory: string | null = null
     if (!payload.sameDirectory) {
       const ownerWindow = BrowserWindow.fromWebContents(event.sender)
@@ -219,16 +220,17 @@ export function registerIllustratorHandlers({
         const outputs = []
         const failures = []
         for (const [index, file] of files.entries()) {
-          if (event.sender.isDestroyed()) break
+          if (event.sender.isDestroyed() || cancelledMacTasks.has(taskId)) break
           event.sender.send('illustrator:progress', { total: files.length, completed: index, message: `正在导出 ${file.name}` })
           try {
-            await exportMacIllustratorPdf(file.inputPath, file.outputPath)
+            await exportMacIllustratorFile(file.inputPath, file.outputPath, action)
             outputs.push(registerComResult(event.sender.id, file.outputPath))
           } catch (error) {
             failures.push({ id: inputs[index].id, name: file.name, reason: messageOf(error) })
           }
         }
-        return { status: 'completed', outputs, failures }
+        const skipped = inputs.slice(outputs.length + failures.length).map(input => input.id)
+        return { status: 'completed', outputs, failures, skipped }
       }
       const result: { outputs: { outputPath: string; name: string }[] } = await runComCommand(
         { app, utilityProcess },
@@ -250,6 +252,7 @@ export function registerIllustratorHandlers({
       if (messageOf(error) === 'TASK_CANCELLED') return { status: 'cancelled', outputs: [] }
       throw error
     } finally {
+      cancelledMacTasks.delete(taskId)
       activeIllustratorTasks.delete(event.sender.id)
     }
   })
@@ -257,6 +260,10 @@ export function registerIllustratorHandlers({
   ipcMain.handle('illustrator:cancel', (event) => {
     assertMainWindowSender(event)
     const taskId = activeIllustratorTasks.get(event.sender.id)
+    if (taskId && process.platform === 'darwin') {
+      cancelledMacTasks.add(taskId)
+      return { status: 'cancelling' }
+    }
     return { status: taskId && cancelComCommand(taskId) ? 'cancelling' : 'idle' }
   })
 }

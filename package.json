@@ -1,6 +1,6 @@
 {
   "name": "moyu-tools",
-  "version": "2.15.1",
+  "version": "2.16.0",
   "description": "摸鱼工具箱桌面应用",
   "author": "Clukay",
   "private": true,
@@ -103,7 +103,7 @@
     },
     "mac": {
       "extendInfo": {
-        "NSAppleEventsUsageDescription": "摸鱼工具箱需要控制 Adobe Illustrator，将所选 AI 文件导出为 PDF。"
+        "NSAppleEventsUsageDescription": "摸鱼工具箱需要控制 Adobe Illustrator，为所选 AI 文件导出 PDF 或生成文字转曲副本。"
       },
       "artifactName": "moyu-tools-v${version}-mac-${arch}.${ext}",
       "icon": "assets/app-icon-macos.png",

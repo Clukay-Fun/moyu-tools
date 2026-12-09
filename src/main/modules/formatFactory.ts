@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
 import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { loadSharp } from '../lib/lazyModules'
-import { sanitizeFileBaseName } from '../lib/outputPath'
+import { availableOutputPath, sanitizeFileBaseName } from '../lib/outputPath'
 import { runFormatProcess, type ProcessTask } from '../lib/spawnProcess'
 import { showOpenDialogFor, showSaveDialogFor, type MainDeps } from '../lib/deps'
 import type { App, IpcMainInvokeEvent } from 'electron'
@@ -587,6 +588,7 @@ export function registerFormatFactoryHandlers({
     await mkdir(outputDirectory, { recursive: true })
     const results: unknown[] = []
     const errors: { inputId: string; name: string; message: string }[] = []
+    const reservedOutputPaths = new Set<string>()
 
     try {
       for (const [index, input] of inputs.entries()) {
@@ -594,7 +596,6 @@ export function registerFormatFactoryHandlers({
         const extension = formatOutputExtension(action, payload?.options, input)
         const base = sanitizeFileBaseName(basename(input.name, extname(input.name)), `file-${index + 1}`)
         const suffix = action.includes('compress') ? 'compressed' : extension
-        const outputPath = join(outputDirectory, `${base}-${suffix}.${extension}`)
         event.sender.send('format:progress', {
           taskId,
           status: 'running',
@@ -605,6 +606,7 @@ export function registerFormatFactoryHandlers({
           name: input.name
         })
 
+        const outputPath = await availableOutputPath(outputDirectory, `${base}-${suffix}`, extension, reservedOutputPaths)
         try {
           let metadata: unknown
           if (input.kind === 'image') {
@@ -718,20 +720,26 @@ export function registerFormatFactoryHandlers({
     })
     if (selection.canceled || !selection.filePaths[0]) return { status: 'cancelled', saved: 0 }
     const directory = selection.filePaths[0]
-    const usedNames = new Map<string, number>()
     for (const [index, result] of results.entries()) {
-      const key = result.name.toLocaleLowerCase('en-US')
-      const occurrence = (usedNames.get(key) || 0) + 1
-      usedNames.set(key, occurrence)
       const extension = extname(result.name)
       const base = basename(result.name, extension)
-      const uniqueName = occurrence === 1 ? result.name : `${base}-${occurrence}${extension}`
-      await copyFile(result.path, join(directory, uniqueName))
+      let savedName: string | undefined
+      for (let occurrence = 1; occurrence <= 999; occurrence += 1) {
+        const candidate = occurrence === 1 ? result.name : `${base}-${occurrence}${extension}`
+        try {
+          await copyFile(result.path, join(directory, candidate), constants.COPYFILE_EXCL)
+          savedName = candidate
+          break
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      if (!savedName) throw new Error('输出目录中同名文件过多，请先整理后重试')
       event.sender.send('format:progress', {
         status: 'saving',
         completed: index + 1,
         total: results.length,
-        name: uniqueName
+        name: savedName
       })
     }
     return { status: 'saved', saved: results.length, directory }

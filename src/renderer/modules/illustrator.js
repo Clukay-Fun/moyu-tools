@@ -41,9 +41,7 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
 
   const macOpen = window.api.platform === 'darwin'
   if (macOpen) {
-    illustratorModeButtons.forEach(button => {
-      button.hidden = !['standard-pdf', 'open'].includes(button.dataset.illustratorAction)
-    })
+    illustratorModeButtons.find(button => button.dataset.illustratorAction === 'open').hidden = false
   }
 
   function illustratorFileSize(bytes) {
@@ -113,11 +111,11 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
       const opening = illustratorSelectedAction === 'open'
       illustratorSameDirectory.closest('label').hidden = opening
       illustratorOpenOutputButton.hidden = opening
-      illustratorRunButton.lastChild.textContent = opening ? '在 Illustrator 中打开' : '导出 PDF'
+      illustratorRunButton.lastChild.textContent = opening ? '在 Illustrator 中打开' : illustratorModeLabels[illustratorSelectedAction]
     }
     illustratorRunButton.disabled = illustratorState.busy || !hasFiles
     illustratorRunButton.hidden = illustratorState.busy
-    illustratorStopButton.hidden = macOpen || !illustratorState.busy
+    illustratorStopButton.hidden = illustratorSelectedAction === 'open' || !illustratorState.busy
     illustratorStopButton.disabled = !illustratorState.busy
   }
 
@@ -190,7 +188,9 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
       if (result.status === 'completed') {
         illustratorState.inputs.forEach((file) => illustratorState.statuses.set(file.id, '完成'))
         illustratorState.outputs = result.outputs
-        illustratorProgressFill.style.width = '100%'
+        const skipped = result.skipped || []
+        for (const id of skipped) illustratorState.statuses.set(id, '已取消')
+        illustratorProgressFill.style.width = `${100 * (1 - skipped.length / illustratorState.inputs.length)}%`
         illustratorProgressText.textContent = `已完成 ${result.outputs.length} / ${illustratorState.inputs.length}`
         illustratorOpenOutputButton.disabled = result.outputs.length === 0
         appendIllustratorLog(`${actionLabel}完成，已生成 ${result.outputs.length} 个文件。`)
@@ -201,7 +201,11 @@ export function initIllustrator({ showToast, bindFileDropZone, droppedFilePaths 
         if (result.failures?.length) {
           illustratorProgressText.textContent = `已导出 ${result.outputs.length} 个，失败 ${result.failures.length} 个`
         }
-        showToast(result.failures?.length ? illustratorProgressText.textContent : `${actionLabel}完成`)
+        if (skipped.length) {
+          illustratorProgressText.textContent += ` · 已取消 ${skipped.length} 个`
+          appendIllustratorLog(illustratorProgressText.textContent)
+        }
+        showToast(skipped.length || result.failures?.length ? illustratorProgressText.textContent : `${actionLabel}完成`)
       } else {
         // 已经完成的文件不倒退成"已取消"；还没轮到、或正卡在"处理中"的
         // （批处理其实是整批一次性发给 COM worker，一旦停止不会再继续处理

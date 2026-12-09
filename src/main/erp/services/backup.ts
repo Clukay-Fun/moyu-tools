@@ -2,6 +2,7 @@ import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  mkdtempSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -11,6 +12,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import type { Db } from '../db/connection'
 import { openDatabase } from '../db/connection'
@@ -155,8 +157,10 @@ export function inspectBackup(path: string): BackupInspection {
   // zip 内多出的文件不算错误，但不会被恢复
   if (problems.length === 0) {
     const dbEntry = zip.getEntry(DB_ENTRY)!
-    const probe = `${path}.probe-${process.pid}.db`
+    let probeDir: string | undefined
     try {
+      probeDir = mkdtempSync(join(tmpdir(), 'moyu-backup-'))
+      const probe = join(probeDir, DB_ENTRY)
       writeFileSync(probe, dbEntry.getData())
       const test = openDatabase(probe)
       try {
@@ -169,7 +173,7 @@ export function inspectBackup(path: string): BackupInspection {
     } catch (err) {
       problems.push(`数据库无法打开：${err instanceof Error ? err.message : String(err)}`)
     } finally {
-      if (existsSync(probe)) unlinkSync(probe)
+      if (probeDir) rmSync(probeDir, { recursive: true, force: true })
     }
   }
   return { path, manifest, problems }
@@ -189,7 +193,7 @@ export function readBackupPreferences(path: string): Record<string, unknown> | n
 
 /**
  * 恢复：调用方必须先关闭当前数据库连接。
- * 现有数据先整体移入 trashDir/<timestamp>，再解包；解包失败时把原数据移回。
+ * 现有数据先移入回收目录，再解包。移动或解包失败时把原数据移回。
  * 返回恢复后的数据库（已执行 migration）。
  */
 export function restoreBackup(path: string, paths: DataPaths, trashDir: string): Db {
@@ -197,8 +201,8 @@ export function restoreBackup(path: string, paths: DataPaths, trashDir: string):
   if (inspection.problems.length) throw new ServiceError('BACKUP_INVALID', inspection.problems.join('；'))
   const zip = readZip(path)
   const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-')
-  const trash = join(trashDir, stamp)
-  mkdirSync(trash, { recursive: true })
+  mkdirSync(trashDir, { recursive: true })
+  const trash = mkdtempSync(join(trashDir, `${stamp}-`))
 
   const moved: [string, string][] = []
   const moveAway = (src: string, name: string): void => {
@@ -207,14 +211,9 @@ export function restoreBackup(path: string, paths: DataPaths, trashDir: string):
     renameSync(src, dst)
     moved.push([src, dst])
   }
-  moveAway(paths.dbPath, 'moyu-erp.db')
-  moveAway(`${paths.dbPath}-wal`, 'moyu-erp.db-wal')
-  moveAway(`${paths.dbPath}-shm`, 'moyu-erp.db-shm')
-  moveAway(paths.attachmentsDir, 'attachments')
   // 早期备份里没有定制素材：这时保留现有素材目录，不把它清空
   const restorePsdAssets =
     !!paths.psdAssetsDir && inspection.manifest.files.some((f) => f.path.startsWith(PSD_ASSETS_PREFIX))
-  if (restorePsdAssets) moveAway(paths.psdAssetsDir!, 'psd-assets')
 
   const unpack = (dir: string, prefix: string): void => {
     mkdirSync(dir, { recursive: true })
@@ -227,20 +226,45 @@ export function restoreBackup(path: string, paths: DataPaths, trashDir: string):
     }
   }
 
+  let unpackStarted = false
+  let db: Db | undefined
   try {
+    moveAway(paths.dbPath, DB_ENTRY)
+    moveAway(`${paths.dbPath}-wal`, `${DB_ENTRY}-wal`)
+    moveAway(`${paths.dbPath}-shm`, `${DB_ENTRY}-shm`)
+    moveAway(paths.attachmentsDir, 'attachments')
+    if (restorePsdAssets) moveAway(paths.psdAssetsDir!, 'psd-assets')
+
+    unpackStarted = true
     mkdirSync(join(paths.dbPath, '..'), { recursive: true })
     writeFileSync(paths.dbPath, zip.getEntry(DB_ENTRY)!.getData())
     unpack(paths.attachmentsDir, ATTACH_PREFIX)
     if (restorePsdAssets) unpack(paths.psdAssetsDir!, PSD_ASSETS_PREFIX)
-    const db = openDatabase(paths.dbPath)
+    db = openDatabase(paths.dbPath)
     runMigrations(db)
     return db
   } catch (err) {
-    // 回滚：清掉半成品，把原数据移回
-    rmSync(paths.dbPath, { force: true })
-    rmSync(paths.attachmentsDir, { recursive: true, force: true })
-    if (restorePsdAssets) rmSync(paths.psdAssetsDir!, { recursive: true, force: true })
-    for (const [src, dst] of moved) renameSync(dst, src)
+    const rollbackErrors: string[] = []
+    const rollback = (operation: () => void): void => {
+      try {
+        operation()
+      } catch (error) {
+        rollbackErrors.push(String(error))
+      }
+    }
+    rollback(() => db?.close())
+    if (unpackStarted) {
+      for (const file of [paths.dbPath, `${paths.dbPath}-wal`, `${paths.dbPath}-shm`]) {
+        rollback(() => rmSync(file, { force: true }))
+      }
+      rollback(() => rmSync(paths.attachmentsDir, { recursive: true, force: true }))
+      if (restorePsdAssets) rollback(() => rmSync(paths.psdAssetsDir!, { recursive: true, force: true }))
+    }
+    for (const [src, dst] of moved.reverse()) rollback(() => renameSync(dst, src))
+    if (rollbackErrors.length) {
+      throw new ServiceError('BACKUP_ROLLBACK_FAILED', `恢复失败且旧数据未完全归位，请检查回收目录 ${trash}。原因：${String(err)}。回滚错误：${rollbackErrors.join('；')}`)
+    }
+    rmSync(trash, { recursive: true, force: true })
     throw err
   }
 }

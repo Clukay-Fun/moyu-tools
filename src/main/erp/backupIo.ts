@@ -47,7 +47,7 @@ export function inspectBackupFile(path: string): BackupInspection {
 }
 
 /**
- * 关闭当前库 → 恢复 → 接管新连接 → 通知 renderer 重新加载库存 / 定制数据。任何失败都会尝试重新打开原库。
+ * 关闭当前库 → 恢复 → 接管新连接 → 通知 renderer 重新加载库存 / 定制数据。
  * 外观偏好归摸鱼自己的设置管，备份里的 preferences.json 不再回写。
  */
 export function restoreBackupFile(path: string): void {
@@ -57,7 +57,9 @@ export function restoreBackupFile(path: string): void {
     const db = restoreBackup(path, { dbPath: state.dbPath, attachmentsDir: state.attachmentsDir, psdAssetsDir: state.psdAssetsDir }, state.trashDir)
     state.adopt(db)
   } catch (err) {
-    state.open()
+    if (!(err instanceof ServiceError && err.code === 'BACKUP_ROLLBACK_FAILED') && existsSync(state.dbPath)) {
+      state.open()
+    }
     throw err
   }
   // 不能整窗 reload（会打断摸鱼其他模块的进行中状态），只让库存 / 定制丢弃内存状态重新加载
