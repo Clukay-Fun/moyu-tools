@@ -279,3 +279,96 @@
   font-size: var(--fs-sm);
   text-align: center;
 }
+
+.pdf-compress-workbench {
+  min-height: 220px;
+  flex: 1 1 0;
+}
+
+.pdf-compress-workbench[hidden] {
+  display: none;
+}
+
+.pdf-compress-drop-zone {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.pdf-compress-drop-zone.drag-over {
+  border-color: var(--accent-28);
+  background: var(--accent-10);
+}
+
+.pdf-option-label {
+  color: var(--faint);
+  font-size: var(--fs-sm);
+}
+
+.pdf-compress-target-switch {
+  white-space: nowrap;
+}
+
+.pdf-compress-target-field {
+  width: 96px;
+}
+
+.pdf-compress-target-field[hidden] {
+  display: none;
+}
+
+.pdf-compress-grid {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 82px 118px 86px 68px 86px 84px;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.pdf-compress-cell-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pdf-compress-cell-level {
+  min-width: 0;
+}
+
+.pdf-compress-level-select {
+  width: 100%;
+  min-width: 0;
+  height: var(--h-sm);
+  padding-inline: var(--sp-2);
+  border-radius: var(--field-radius);
+  font-size: var(--fs-xs);
+}
+
+.pdf-compress-grid .cell-progress {
+  width: auto;
+}
+
+.pdf-compress-cell-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+
+.pdf-compress-locate {
+  padding-inline: var(--sp-2);
+}
+
+.pdf-compress-detail-error {
+  color: var(--danger);
+}
+
+.pdf-compress-workbench .pdf-remove-file {
+  margin-left: 0;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.pdf-compress-workbench .pdf-remove-file:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}

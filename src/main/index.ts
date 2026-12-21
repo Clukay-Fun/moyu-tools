@@ -20,6 +20,7 @@ import { registerBarcodeHandlers } from './modules/barcode'
 import { recordDiagnostic, registerDiagnostics } from './modules/diagnostics'
 import { registerIllustratorHandlers } from './modules/illustrator'
 import { bindOwnerSessionCleanup, registerDropAndOfficeHandlers } from './modules/dropAndOffice'
+import { registerPdfCompressHandlers } from './modules/pdfCompress'
 import { registerDielineHandlers } from './modules/dieline'
 import { registerProfileHandlers } from './modules/profile'
 import { registerFormatFactoryHandlers } from './modules/formatFactory'
@@ -368,6 +369,9 @@ registerIllustratorHandlers({
 
 // 统一拖入扫描 + Office 转 PDF + PDF 输出位置管理已拆到 ./modules/dropAndOffice.ts。
 registerDropAndOfficeHandlers({ ipcMain, dialog, BrowserWindow, shell, app, utilityProcess, assertMainWindowSender })
+
+// PDF 压缩（pdf-compress:*）：会话管理、sharp 安全图像重编码、防覆盖原子写盘。
+registerPdfCompressHandlers({ ipcMain, dialog, BrowserWindow, assertMainWindowSender, bindOwnerSessionCleanup })
 
 // 区域截图（含 macOS 原生抓屏、覆盖层、钉图、OCR）+ 全局截图快捷键
 // 已拆到 ./modules/screenshot.ts。

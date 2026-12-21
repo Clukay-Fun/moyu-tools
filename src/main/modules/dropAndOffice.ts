@@ -12,6 +12,7 @@ import {
   type FormatKind
 } from './formatFactory'
 import { ILLUSTRATOR_MAX_BYTES, purgeIllustratorSessions, registerIllustratorInput } from './illustrator'
+import { purgePdfCompressSessions } from './pdfCompress'
 import { registerComResult, runComCommand } from './comWorker'
 import { messageOf, showOpenDialogFor, showSaveDialogFor, type MainDeps } from '../lib/deps'
 import { ownValue } from '../lib/ownKey'
@@ -93,6 +94,7 @@ function purgeOwnerSessions(ownerId: number) {
   }
   purgeFormatSessions(ownerId)
   purgeIllustratorSessions(ownerId)
+  purgePdfCompressSessions(ownerId)
 }
 
 export function bindOwnerSessionCleanup(sender: WebContents): void {

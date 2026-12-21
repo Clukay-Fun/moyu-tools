@@ -6,6 +6,7 @@ import qpdfWorkerUrl from 'qpdf-run/worker?url'
 import qpdfJsUrl from 'qpdf-run/qpdf.js?url'
 import qpdfWasmUrl from 'qpdf-run/qpdf.wasm?url'
 import { cleanIpcError, illustratorFailureHint, isComCancelled } from '../comErrors.js'
+import { initPdfCompress } from './pdfCompress.js'
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -61,6 +62,7 @@ export function initPdfTools({
     逐页拆分: { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: false, minFiles: 1 },
     '旋转 PDF': { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: false, minFiles: 1 },
     提取指定页: { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: false, minFiles: 1 },
+    '压缩 PDF': { inputLabel: 'PDF', kind: 'compress', accept: 'application/pdf,.pdf', multiple: true, minFiles: 1 },
     添加水印: { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: true, minFiles: 1 },
     添加页码: { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: false, minFiles: 1 },
     页重排: { inputLabel: 'PDF', kind: 'pdf', accept: 'application/pdf,.pdf', multiple: false, minFiles: 1 },
@@ -153,6 +155,10 @@ export function initPdfTools({
 
   function isPdfWatermarkAction(action = state.selections.pdf) {
     return action === '添加水印'
+  }
+
+  function isPdfCompressAction(action = state.selections.pdf) {
+    return action === '压缩 PDF'
   }
 
   function currentPdfFiles() {
@@ -668,6 +674,10 @@ export function initPdfTools({
   }
 
   function updatePdfRunState() {
+    if (isPdfCompressAction()) {
+      pdfCompressModule.syncControls()
+      return
+    }
     const config = currentPdfConfig()
     const fileCount = config.kind === 'office'
       ? Number(Boolean(state.pdfNativeInput))
@@ -696,6 +706,21 @@ export function initPdfTools({
   function updatePdfState(action) {
     const config = pdfActionConfig[action]
     if (!config) return
+
+    if (isPdfCompressAction(action)) {
+      pdfDropZone.hidden = true
+      pdfWatermarkWorkbench.hidden = true
+      const pagePdf = document.querySelector('#page-pdf')
+      pagePdf.classList.remove('watermark-mode')
+      pagePdf.classList.add('compress-mode')
+      pdfAddFilesButton.textContent = '＋ 上传 PDF'
+      pdfCancelButton.hidden = !state.pdfBusy
+      pdfCompressModule.activate()
+      return
+    }
+
+    pdfCompressModule.deactivate()
+    document.querySelector('#page-pdf').classList.remove('compress-mode')
 
     if (config.kind === 'office') {
       state.pdfFiles = []
@@ -848,6 +873,14 @@ export function initPdfTools({
       })
     }
     return qpdfRunnerPromise
+  }
+
+  async function resetQpdfRunner() {
+    const current = qpdfRunnerPromise
+    qpdfRunnerPromise = null
+    if (current) {
+      await current.then((runner) => runner.destroy()).catch(() => {})
+    }
   }
 
   function qpdfErrorMessage(error, operation) {
@@ -1819,6 +1852,10 @@ export function initPdfTools({
   ])
 
   async function runPdfAction() {
+    if (isPdfCompressAction()) {
+      await pdfCompressModule.runCompression()
+      return
+    }
     if (state.pdfBusy || pdfRunButton.disabled) return
     state.pdfBusy = true
     state.pdfLastOutput = null
@@ -1894,6 +1931,10 @@ export function initPdfTools({
   }
 
   pdfAddFilesButton.addEventListener('click', async () => {
+    if (isPdfCompressAction()) {
+      await pdfCompressModule.pickFiles()
+      return
+    }
     const config = currentPdfConfig()
     if (config.kind !== 'office') {
       pdfFileInput.value = ''
@@ -1923,6 +1964,10 @@ export function initPdfTools({
     updatePdfRunState()
   })
   pdfChooseOutputButton.addEventListener('click', async () => {
+    if (isPdfCompressAction()) {
+      await pdfCompressModule.chooseOrResetOutputDir()
+      return
+    }
     if (state.pdfBusy || pdfChooseOutputButton.disabled) return
     try {
       const result = await window.api.choosePdfOutput(currentPdfOutputSpec())
@@ -1936,6 +1981,10 @@ export function initPdfTools({
   })
   pdfFileInput.addEventListener('change', () => addPdfToolFiles(pdfFileInput.files))
   pdfClearFilesButton.addEventListener('click', () => {
+    if (isPdfCompressAction()) {
+      void pdfCompressModule.clearFiles()
+      return
+    }
     if (isPdfWatermarkAction()) {
       state.pdfWatermarkFiles = []
       state.pdfWatermarkStatuses = []
@@ -2094,11 +2143,19 @@ export function initPdfTools({
   pdfRunButton.addEventListener('click', runPdfAction)
   pdfWatermarkRunButton.addEventListener('click', () => pdfRunButton.click())
   pdfCancelButton.addEventListener('click', () => {
+    if (isPdfCompressAction()) {
+      pdfCompressModule.cancelTask()
+      return
+    }
     pdfCancelRequested = true
     pdfCancelButton.disabled = true
     setPdfResult('正在停止…', 'busy')
   })
   pdfOpenOutputButton.addEventListener('click', async () => {
+    if (isPdfCompressAction()) {
+      await pdfCompressModule.openOutputDir()
+      return
+    }
     if (!state.pdfLastOutput && !state.pdfComResult) return
     try {
       if (state.pdfComResult) {
@@ -2250,6 +2307,24 @@ export function initPdfTools({
       item.classList.remove('dragging', 'drag-target')
     })
   })
+  const pdfCompressModule = initPdfCompress({
+    state,
+    showToast,
+    bindFileDropZone,
+    droppedFilePaths,
+    getQpdfRunner,
+    resetQpdfRunner,
+    setPdfResult,
+    pdfRunButton,
+    pdfAddFilesButton,
+    pdfClearFilesButton,
+    pdfChooseOutputButton,
+    pdfOutputPath,
+    pdfOpenOutputButton,
+    pdfCancelButton,
+    pdfOptions
+  })
+
   window.api.onPdfSaveProgress((progress) => {
     if (state.pdfBusy) {
       setPdfResult(`正在保存 ${progress.completed} / ${progress.total}`, 'busy')
