@@ -1,0 +1,50 @@
+name: Windows package for manual release
+on:
+  push:
+    branches: ['codex/windows-package-*']
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build:win:nsis
+      - name: Verify installer metadata and record SHA-256
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $exe = "moyu-tools-v$version-windows-x64-setup.exe"
+          if (!(Test-Path "release/$exe.blockmap")) { throw "Blockmap missing" }
+          $feed = Get-Content "release/latest.yml" -Raw
+          if ($feed -notmatch "(?m)^version: $([regex]::Escape($version))\s*$" -or $feed -notmatch "(?m)^path: $([regex]::Escape($exe))\s*$") { throw "Unexpected update feed" }
+          node -e "const fs=require('node:fs');const assert=require('node:assert/strict');const c=require('node:crypto');const p='release/'+process.argv[1];const b=fs.readFileSync(p);const feed=fs.readFileSync('release/latest.yml','utf8');assert.equal(c.createHash('sha512').update(b).digest('base64'),feed.match(/^sha512: (.*)\r?$/m)[1].trim());fs.writeFileSync(p+'.sha256',c.createHash('sha256').update(b).digest('hex')+'  '+process.argv[1]+'\n')" $exe
+          if ($LASTEXITCODE -ne 0) { throw "Installer validation failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            release/latest.yml
+            release/*-windows-x64-setup.exe
+            release/*-windows-x64-setup.exe.blockmap
+            release/*-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Tag the verified source commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE=$(git log -1 --format=%P HEAD)
+          MAIN=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          test "$SOURCE" = "$MAIN"
+          VERSION=$(node -p "require('./package.json').version")
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SOURCE" --jq '.ref'
