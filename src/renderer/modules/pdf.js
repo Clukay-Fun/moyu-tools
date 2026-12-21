@@ -683,7 +683,7 @@ export function initPdfTools({
       ? Number(Boolean(state.pdfNativeInput))
       : currentPdfFiles().length
     const enoughFiles = fileCount >= config.minFiles
-    const hasWatermarkImage = state.pdfWatermarkMode !== 'image' || Boolean(state.pdfWatermarkImage)
+    const hasWatermarkImage = !isPdfWatermarkAction() || state.pdfWatermarkMode !== 'image' || Boolean(state.pdfWatermarkImage)
     const hasDestination = Boolean(state.pdfDestination)
     pdfRunButton.disabled = state.pdfBusy || !enoughFiles || !hasWatermarkImage || !hasDestination
     pdfRunButton.textContent = state.pdfBusy ? '处理中…' : '开始'

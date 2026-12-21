@@ -313,7 +313,8 @@ export async function saveCompressedPdfAtomic({
   sourceSize,
   outputDirectory,
   data,
-  reservedPaths
+  reservedPaths,
+  isCancelled
 }: {
   sourcePath: string
   sourceName: string
@@ -321,10 +322,13 @@ export async function saveCompressedPdfAtomic({
   outputDirectory: string
   data: Uint8Array
   reservedPaths?: Set<string>
+  isCancelled?: () => boolean
 }): Promise<
   | { status: 'saved'; path: string; size: number; directory: string }
   | { status: 'skipped-not-smaller' }
+  | { status: 'cancelled' }
 > {
+  if (isCancelled?.()) return { status: 'cancelled' }
   if (!(data instanceof Uint8Array) || data.byteLength === 0) {
     throw new Error('压缩结果为空，未写入文件')
   }
@@ -340,11 +344,15 @@ export async function saveCompressedPdfAtomic({
   }
 
   await mkdir(outputDirectory, { recursive: true })
+  // 预占位源文件路径，避免极长文件名或大小写差异路径与源文件碰撞。
+  const effectiveReserved = reservedPaths ?? new Set<string>()
+  effectiveReserved.add(normalizedPathKey(sourcePath))
   const baseName = `${pdfCompressBaseName(sourceName)}-compressed`
-  const outputPath = await availableOutputPath(outputDirectory, baseName, 'pdf', reservedPaths)
+  const outputPath = await availableOutputPath(outputDirectory, baseName, 'pdf', effectiveReserved)
   if (normalizedPathKey(outputPath) === normalizedPathKey(sourcePath)) {
     throw new Error('输出路径与源文件相同，已拒绝覆盖原文件')
   }
+  if (isCancelled?.()) return { status: 'cancelled' }
 
   await writeFileAtomic(outputPath, buffer)
   return {
@@ -485,12 +493,14 @@ export function registerPdfCompressHandlers({
     assertMainWindowSender(event)
     const task = getTaskSession(event, payload?.taskId)
     if (task.cancelled) return { status: 'cancelled' }
-    return optimizeSafePdfImage({
+    const result = await optimizeSafePdfImage({
       data: payload?.data,
       quality: payload?.quality,
       maxDimension: payload?.maxDimension,
       grayscale: Boolean(payload?.grayscale)
     })
+    if (task.cancelled) return { status: 'cancelled' }
+    return result
   })
 
   ipcMain.handle('pdf-compress:save-output', async (event, payload) => {
@@ -507,7 +517,8 @@ export function registerPdfCompressHandlers({
       sourceSize: input.size,
       outputDirectory,
       data: payload?.data,
-      reservedPaths: task.reservedPaths
+      reservedPaths: task.reservedPaths,
+      isCancelled: () => task.cancelled
     })
   })
 }
