@@ -1,0 +1,60 @@
+name: Windows x64 build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run type and style checks
+        shell: pwsh
+        run: |
+          npm run typecheck
+          npm run lint:css
+
+      - name: Build Windows x64 packages
+        shell: pwsh
+        run: |
+          npm run build:icon
+          npm run build:tools:win
+          npm run build
+          npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: Show package checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem release -Filter '*.exe' | ForEach-Object {
+            $hash = Get-FileHash $_.FullName -Algorithm SHA256
+            "{0}  {1}" -f $hash.Hash.ToLowerInvariant(), $_.Name
+          }
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: moyu-tools-windows-x64-${{ github.sha }}
+          path: |
+            release/moyu-tools-v*-windows-x64-setup.exe
+            release/moyu-tools-v*-windows-x64-portable.exe
+          if-no-files-found: error
+          retention-days: 14
