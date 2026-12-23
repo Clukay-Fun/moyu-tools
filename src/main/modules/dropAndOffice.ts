@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { writeFileAtomic } from '../lib/atomicWrite'
-import { assertOutputFile, availableOutputPath, sanitizeFileBaseName } from '../lib/outputPath'
+import {
+  assertOutputFile,
+  availableOutputPath,
+  hasPdfMagicHeader,
+  normalizePathKey,
+  sanitizeFileBaseName
+} from '../lib/outputPath'
+import { recordDiagnostic } from './diagnostics'
+import { pdfCompressBaseName, sanitizeDiagnosticText } from '@shared/pdfCompress'
 import {
   FORMAT_EXTENSIONS,
   FORMAT_MAX_FILE_BYTES,
@@ -12,7 +20,11 @@ import {
   type FormatKind
 } from './formatFactory'
 import { ILLUSTRATOR_MAX_BYTES, purgeIllustratorSessions, registerIllustratorInput } from './illustrator'
-import { purgePdfCompressSessions } from './pdfCompress'
+import {
+  getPdfCompressInputSession,
+  getPdfCompressTaskSession,
+  purgePdfCompressSessions
+} from './pdfCompress'
 import { registerComResult, runComCommand } from './comWorker'
 import { messageOf, showOpenDialogFor, showSaveDialogFor, type MainDeps } from '../lib/deps'
 import { ownValue } from '../lib/ownKey'
@@ -147,6 +159,58 @@ function registerDefaultPdfOutput(ownerId: number, sourcePath: string, outputKin
     path: outputPath
   })
   return { status: 'selected', id, mode: 'directory', path: outputPath, automatic: true }
+}
+
+function normalizeBinaryData(value: unknown): Buffer | null {
+  if (value instanceof Uint8Array) return Buffer.from(value)
+  if (ArrayBuffer.isView(value)) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+  }
+  if (value instanceof ArrayBuffer) {
+    return Buffer.from(value)
+  }
+  return null
+}
+
+/**
+ * 共享目录安全写盘助手：供现有 pdf:save-files 与 pdf:save-file（压缩扩展模式）共同复用。
+ * - 自动创建目标目录
+ * - 统一冲突递增命名与保留设备名/长度防护
+ * - 统一原子写盘（Windows 瞬时锁短重试、失败清理 .tmp、exclusive 不覆盖已有文件）
+ */
+export async function saveUniquePdfOutput({
+  directory,
+  baseName,
+  extension,
+  data,
+  reservedPaths,
+  preserveSuffix,
+  sourcePath,
+  isCancelled
+}: {
+  directory: string
+  baseName: string
+  extension: string
+  data: Buffer
+  reservedPaths: Set<string>
+  preserveSuffix?: string
+  sourcePath?: string
+  isCancelled?: () => boolean
+}): Promise<{ status: 'saved'; path: string; size: number; directory: string } | { status: 'cancelled' }> {
+  if (isCancelled?.()) return { status: 'cancelled' }
+  await mkdir(directory, { recursive: true })
+  if (sourcePath) {
+    reservedPaths.add(normalizePathKey(sourcePath))
+  }
+  const outputPath = await availableOutputPath(directory, baseName, extension, reservedPaths, {
+    preserveSuffix
+  })
+  if (sourcePath && normalizePathKey(outputPath) === normalizePathKey(sourcePath)) {
+    throw new Error('输出路径与源文件相同，已拒绝覆盖原文件')
+  }
+  if (isCancelled?.()) return { status: 'cancelled' }
+  await writeFileAtomic(outputPath, data, { exclusive: true, stage: 'save-output' })
+  return { status: 'saved', path: outputPath, size: data.byteLength, directory }
 }
 
 export function registerDropAndOfficeHandlers({
@@ -469,11 +533,9 @@ export function registerDropAndOfficeHandlers({
   ipcMain.handle('pdf:save-file', async (event, payload) => {
     assertMainWindowSender(event)
     const fileType = ownValue(PDF_OUTPUT_TYPES, payload?.type)
-    const data = payload?.data instanceof Uint8Array
-      ? Buffer.from(payload.data)
-      : null
+    const data = normalizeBinaryData(payload?.data)
 
-    if (!fileType || !data) {
+    if (!fileType || !data || data.byteLength === 0) {
       throw new Error('不支持的 PDF 工具输出数据')
     }
 
@@ -481,8 +543,61 @@ export function registerDropAndOfficeHandlers({
       throw new Error('输出文件超过 500 MB，已拒绝保存')
     }
 
+    // 压缩扩展模式：复用 pdfOutputSessions、saveUniquePdfOutput、availableOutputPath 与 writeFileAtomic，
+    // 不再维护第二套平行 outputDirSessions 或 pdf-compress:save-output IPC。
+    if (payload?.compress && typeof payload.compress === 'object') {
+      const compress = payload.compress as { taskId?: unknown; inputId?: unknown }
+      const task = getPdfCompressTaskSession(event, compress.taskId)
+      if (task.cancelled) return { status: 'cancelled' }
+      const input = getPdfCompressInputSession(event, compress.inputId)
+      if (data.byteLength >= input.size) {
+        return { status: 'skipped-not-smaller' }
+      }
+      if (!hasPdfMagicHeader(data)) {
+        recordDiagnostic('pdf-compress-stage', {
+          stage: 'pdf-validate',
+          code: 'INVALID_PDF_HEADER',
+          platform: process.platform,
+          arch: process.arch,
+          packaged: app.isPackaged,
+          inputBytes: input.size,
+          outputBytes: data.byteLength,
+          detail: '压缩结果缺少 PDF 文件头'
+        })
+        throw new Error('压缩结果不是有效的 PDF 文件，已拒绝写入')
+      }
+      const directory = payload?.destinationId
+        ? getPdfOutputSession(event, payload.destinationId, 'directory').path
+        : input.dir
+      try {
+        return await saveUniquePdfOutput({
+          directory,
+          baseName: `${pdfCompressBaseName(input.name)}-compressed`,
+          extension: fileType.extension,
+          data,
+          reservedPaths: task.reservedPaths,
+          preserveSuffix: '-compressed',
+          sourcePath: input.path,
+          isCancelled: () => task.cancelled
+        })
+      } catch (error) {
+        recordDiagnostic('pdf-compress-stage', {
+          stage: 'save-output',
+          code: String((error as NodeJS.ErrnoException)?.code || 'SAVE_FAILED'),
+          platform: process.platform,
+          arch: process.arch,
+          packaged: app.isPackaged,
+          inputBytes: input.size,
+          outputBytes: data.byteLength,
+          detail: sanitizeDiagnosticText(messageOf(error) || error, 240)
+        })
+        throw error
+      }
+    }
+
     const destination = getPdfOutputSession(event, payload?.destinationId, 'file')
-    await writeFile(destination.path, data)
+    await mkdir(dirname(destination.path), { recursive: true })
+    await writeFileAtomic(destination.path, data, { stage: 'save-output' })
     return { status: 'saved', path: destination.path }
   })
 
@@ -502,13 +617,14 @@ export function registerDropAndOfficeHandlers({
     const normalizedFiles: { name: string; data: Buffer }[] = payload.files.map((
       file: { data?: unknown; name?: unknown } | null
     ) => {
-      if (!(file?.data instanceof Uint8Array)) {
+      const normalized = normalizeBinaryData(file?.data)
+      if (!normalized) {
         throw new Error('PDF 批量输出包含无效文件数据')
       }
 
       return {
         name: sanitizeFileBaseName(file?.name, 'pdf-output'),
-        data: Buffer.from(file!.data as Uint8Array)
+        data: normalized
       }
     })
     const totalBytes = normalizedFiles.reduce((total, file) => total + file.data.byteLength, 0)
@@ -519,7 +635,6 @@ export function registerDropAndOfficeHandlers({
 
     const destination = getPdfOutputSession(event, payload?.destinationId, 'directory')
     const directory = destination.path
-    await mkdir(directory, { recursive: true })
     const usedNames = new Map<string, number>()
     const reservedOutputPaths = new Set<string>()
 
@@ -528,8 +643,13 @@ export function registerDropAndOfficeHandlers({
       const occurrence = (usedNames.get(nameKey) || 0) + 1
       usedNames.set(nameKey, occurrence)
       const uniqueName = occurrence === 1 ? file.name : `${file.name}-${occurrence}`
-      const outputPath = await availableOutputPath(directory, uniqueName, fileType.extension, reservedOutputPaths)
-      await writeFileAtomic(outputPath, file.data)
+      await saveUniquePdfOutput({
+        directory,
+        baseName: uniqueName,
+        extension: fileType.extension,
+        data: file.data,
+        reservedPaths: reservedOutputPaths
+      })
       event.sender.send('pdf:save-progress', {
         completed: index + 1,
         total: normalizedFiles.length,
@@ -549,15 +669,27 @@ export function registerDropAndOfficeHandlers({
     if (typeof payload?.path !== 'string' || !payload.path.trim()) {
       throw new Error('没有可打开的输出位置')
     }
-    if (payload.directory) {
-      // openPath 会用系统默认程序打开：只放行真实目录，不能让传进来的可执行文件被运行
-      const info = await stat(payload.path).catch(() => null)
-      if (!info?.isDirectory()) throw new Error('输出文件夹不存在')
-      const error = await shell.openPath(payload.path)
-      if (error) throw new Error(error)
-    } else {
-      shell.showItemInFolder(payload.path)
+    try {
+      if (payload.directory) {
+        // openPath 会用系统默认程序打开：只放行真实目录，不能让传进来的可执行文件被运行
+        const info = await stat(payload.path).catch(() => null)
+        if (!info?.isDirectory()) throw new Error('输出文件夹不存在')
+        const error = await shell.openPath(payload.path)
+        if (error) throw new Error(error)
+      } else {
+        shell.showItemInFolder(payload.path)
+      }
+      return { status: 'shown' }
+    } catch (error) {
+      recordDiagnostic('pdf-compress-stage', {
+        stage: 'show-output',
+        code: String((error as NodeJS.ErrnoException)?.code || 'SHOW_FAILED'),
+        platform: process.platform,
+        arch: process.arch,
+        packaged: app.isPackaged,
+        detail: sanitizeDiagnosticText(messageOf(error) || error, 240)
+      })
+      throw error
     }
-    return { status: 'shown' }
   })
 }

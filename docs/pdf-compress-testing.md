@@ -37,6 +37,11 @@
 | 取消任务（Worker 中止、状态收敛、主进程不写盘） | `tests/pdf/pdfCompress.test.ts`、`tests/verify-pdf-compress.mjs` |
 | 打开输出目录与定位单文件 IPC（`shell.openPath` / `shell.showItemInFolder`） | `tests/verify-pdf-compress.mjs` |
 | `qpdf --json=2` 元数据安全预检与 `sharp` 透明像素跳过 | `tests/pdf/pdfCompress.test.ts` |
+| `qpdf` 错误分类与诊断文本脱敏 | `tests/pdf/pdfCompress.test.ts` |
+| `writeFileAtomic` Windows `EPERM`/`EBUSY`/`EACCES` 短重试、失败清理 `.tmp` 与 `exclusive` 防覆盖 | `tests/pdf/pdfCompress.test.ts` |
+| Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）、长文件名保留扩展名与中文/空格路径 | `tests/pdf/pdfCompress.test.ts`、`tests/verify-pdf-compress.mjs` |
+| 已移除平行输出 IPC（统一复用 `pdf:choose-output` / `pdf:release-output` / `pdf:save-file` / `pdf:show-item`） | `tests/verify-pdf-compress.mjs` |
+| `beginTask` 与 `save-output` 异常后按钮与取消态恢复、`finishTask` 缺失 `taskId` 安全返回 | `tests/verify-pdf-compress.mjs` |
 | 拖拽目录扫描 IPC（`addDroppedPdfCompressPaths`） | `tests/verify-pdf-compress.mjs` |
 
 ## 4. 完整运行命令
@@ -69,12 +74,13 @@ npx electron tests/m7b-pdf-encryption-smoke.mjs
 
 ### 已完成的静态检查
 - `package.json` 的 `build.asarUnpack` 已包含 `node_modules/sharp/**/*` 与 `node_modules/@img/**/*`；`build.files` 已包含 `out/**/*`。
-- `out/renderer/assets/` 构建产物已包含 `qpdf-*.wasm`、`qpdf-*.js`、`worker-*.js` 与 `pdf.worker.min-*.mjs`。
-- `src/main/modules/pdfCompress.ts` 使用 `resolve(filePath).toLocaleLowerCase('en-US')`（Windows 分支）与 `availableOutputPath` 大小写不敏感查重，并预占位源文件路径；`pdfCompressBaseName` 过滤 Windows 非法字符与控制字符并预留 `-compressed-999` 空间。
+- `out/renderer/assets/` 构建产物已包含 `qpdf-*.wasm`、`qpdf-*.js`、`worker-*.js` 与 `pdf.worker.min-*.mjs`，均通过 `new URL(..., import.meta.url)` 相对解析。
+- 输出目录会话、冲突递增、保留设备名、路径长度预算、原子写盘（Windows `EPERM`/`EBUSY`/`EACCES` 有限重试 + 失败清理 `.tmp`）与打开目录全部收口复用 `src/main/modules/dropAndOffice.ts`、`src/main/lib/outputPath.ts` 与 `src/main/lib/atomicWrite.ts`。
+- 诊断日志统一走 `src/main/modules/diagnostics.ts`，记录阶段（`read-input` / `qpdf-init` / `qpdf-exec` / `inspect-images` / `sharp-optimize` / `pdf-validate` / `save-output` / `show-output`）、平台、架构、`packaged` 状态、字节数与脱敏错误摘要。
 - `pdf:show-item` 统一调用跨平台 Electron API `shell.openPath`（校验 `isDirectory()`）与 `shell.showItemInFolder`。
 
 ### 未在 Windows x64 实机验证
-- 当前开发环境为 macOS，`node_modules/@img/` 仅存在 `sharp-darwin-arm64` / `sharp-libvips-darwin-arm64` / `sharp-wasm32`，未安装 `sharp-win32-x64` 与 `sharp-libvips-win32-x64`。
-- Windows x64 下 `npm run build:win:nsis` / `build:win:portable` 实际解包加载 `sharp` 原生二进制。
-- Windows 文件管理器（`explorer.exe`）下 `shell.openPath` / `shell.showItemInFolder` 以及 NTFS 大小写/占用锁行为实测。
-- 多 DPI 与深浅色主题下的 Windows 系统标题栏与压缩列表排版实测。
+- 当前开发环境为 macOS，`node_modules/@img/` 仅存在 `sharp-darwin-arm64` / `sharp-libvips-darwin-arm64` / `sharp-wasm32`，未安装 `@img/sharp-win32-x64` 与 `@img/sharp-libvips-win32-x64`，且缺少 `build/ffmpeg/` 目录。
+- Windows x64 下 `npm run build:win:nsis` / `npm run build:win:portable` 打包与产物 SHA-256 核对。
+- 安装包 / Portable 包运行态中 `sharp.node`、`libvips` DLL、`qpdf.wasm`、`pdf.worker.min-*.mjs` 的实际加载表现。
+- Windows 文件管理器（`explorer.exe`）下 `shell.openPath` / `shell.showItemInFolder`、NTFS 瞬时占用锁及中文/空格/长路径实测。

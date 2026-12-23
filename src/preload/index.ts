@@ -144,18 +144,17 @@ const api = Object.freeze({
   },
 
   // ── PDF 压缩（pdf-compress:*）───────────────────────────────
+  // 输出目录选择、释放、原子写盘与打开目录统一复用上方 pdf:* 白名单 IPC。
   pickPdfCompressFiles: () => ipcRenderer.invoke('pdf-compress:pick-files'),
   addDroppedPdfCompressPaths: (paths: unknown) => ipcRenderer.invoke('pdf-compress:add-paths', paths),
   removePdfCompressInputs: (inputIds: unknown) => ipcRenderer.invoke('pdf-compress:remove-inputs', inputIds),
   readPdfCompressInput: (inputId: unknown) => ipcRenderer.invoke('pdf-compress:read-input', inputId),
-  choosePdfCompressOutputDir: () => ipcRenderer.invoke('pdf-compress:choose-output-dir'),
-  releasePdfCompressOutputDir: (outputDirId: unknown) =>
-    ipcRenderer.invoke('pdf-compress:release-output-dir', outputDirId),
   beginPdfCompressTask: () => ipcRenderer.invoke('pdf-compress:begin-task'),
   cancelPdfCompressTask: (taskId: unknown) => ipcRenderer.invoke('pdf-compress:cancel-task', taskId),
   finishPdfCompressTask: (taskId: unknown) => ipcRenderer.invoke('pdf-compress:finish-task', taskId),
   optimizePdfCompressImage: (payload: unknown) => ipcRenderer.invoke('pdf-compress:optimize-image', payload),
-  savePdfCompressOutput: (payload: unknown) => ipcRenderer.invoke('pdf-compress:save-output', payload),
+  reportPdfCompressDiagnostic: (payload: unknown) =>
+    ipcRenderer.invoke('pdf-compress:report-diagnostic', payload),
 
   // ── 区域截图 / 钉图 / OCR（screenshot:*）──────────────────────
   startScreenshot: () => ipcRenderer.invoke('screenshot:start'),

@@ -9,6 +9,16 @@ export type PdfCompressLevel = 'low' | 'medium' | 'high'
 
 export type PdfCompressItemStatus = 'pending' | 'processing' | 'done' | 'failed' | 'cancelled'
 
+export type PdfCompressStage =
+  | 'read-input'
+  | 'qpdf-init'
+  | 'qpdf-exec'
+  | 'inspect-images'
+  | 'sharp-optimize'
+  | 'pdf-validate'
+  | 'save-output'
+  | 'show-output'
+
 export interface PdfCompressLevelSpec {
   id: PdfCompressLevel
   label: string
@@ -166,14 +176,106 @@ export function buildQpdfInspectJsonArgs(inputName: string, outputName: string):
   return ['--json', '--json-output=2', '--', inputName, outputName]
 }
 
-/** 规范化 PDF 输出基础文件名，预留 -compressed 与防冲突编号空间。 */
+const WINDOWS_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+
+/** 规范化 PDF 输出基础文件名，规避保留设备名并预留 -compressed 与防冲突编号空间。 */
 export function pdfCompressBaseName(fileName: string): string {
   const withoutExt = String(fileName || 'pdf-output').replace(/\.pdf$/i, '')
-  const cleaned = withoutExt
+  let cleaned = withoutExt
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
     .replace(/[. ]+$/g, '')
     .trim()
-  return (cleaned || 'pdf-output').slice(0, 64)
+  if (!cleaned) cleaned = 'pdf-output'
+  if (WINDOWS_RESERVED_DEVICE_RE.test(cleaned)) cleaned = `_${cleaned}`
+  cleaned = cleaned.slice(0, 64).replace(/[. ]+$/g, '').trim() || 'pdf-output'
+  if (WINDOWS_RESERVED_DEVICE_RE.test(cleaned)) cleaned = `_${cleaned}`.slice(0, 64)
+  return cleaned
+}
+
+/** 脱敏诊断文本：移除完整用户路径与换行，仅保留阶段诊断所需的错误摘要。 */
+export function sanitizeDiagnosticText(value: unknown, maxLength = 240): string {
+  return String(value ?? '')
+    .replace(/[a-zA-Z]:\\(?:[^\\/:*?"<>|\r\n]+\\)+/g, '<path>\\')
+    .replace(/\/(?:Users|home|var|private|tmp|Volumes)\/(?:[^/\s:]+\/)+/g, '<path>/')
+    .replace(/file:\/\/\/[^\s)'"]+/gi, '<file-url>')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLength)
+}
+
+export interface QpdfFailureClassification {
+  stage: 'qpdf-init' | 'qpdf-exec' | 'pdf-validate'
+  code: string
+  userMessage: string
+  detail: string
+  encrypted: boolean
+}
+
+/**
+ * 将 qpdf-run 错误分类为明确的阶段与脱敏中文提示，避免非加密错误被吞成“可跳过”。
+ */
+export function classifyQpdfFailure(error: unknown, operation = '结构压缩'): QpdfFailureClassification {
+  const errObj = (error && typeof error === 'object' ? error : {}) as {
+    code?: unknown
+    message?: unknown
+    stderr?: unknown
+  }
+  const code = typeof errObj.code === 'string' && errObj.code ? errObj.code : 'QPDF_UNKNOWN'
+  const message = String(errObj.message ?? error ?? '')
+  const stderrLines = Array.isArray(errObj.stderr) ? errObj.stderr.map((line) => String(line)) : []
+  const stderrTail = stderrLines.at(-1) || ''
+  const combined = `${message} ${stderrLines.join(' ')}`.toLowerCase()
+
+  if (combined.includes('encrypt') || combined.includes('password') || combined.includes('invalid password')) {
+    return {
+      stage: 'pdf-validate',
+      code: 'PDF_ENCRYPTED',
+      userMessage: '该 PDF 已加密或受密码保护，请先使用「解密 PDF」移除口令后再压缩',
+      detail: sanitizeDiagnosticText(stderrTail || message || 'encrypted'),
+      encrypted: true
+    }
+  }
+
+  const isWasmFailure = /wasm|webassembly|importscripts|failed to fetch|networkerror|compileerror/i.test(combined)
+  if (code === 'QPDF_INIT_FAILED' || isWasmFailure) {
+    return {
+      stage: 'qpdf-init',
+      code: isWasmFailure && code !== 'QPDF_INIT_FAILED' ? 'QPDF_WASM_LOAD_FAILED' : code,
+      userMessage: isWasmFailure
+        ? `${operation}失败：qpdf WASM 资源加载失败（qpdf-init），请检查应用安装包是否完整`
+        : `${operation}失败：qpdf Worker 初始化失败（qpdf-init）`,
+      detail: sanitizeDiagnosticText(stderrTail || message || code),
+      encrypted: false
+    }
+  }
+
+  if (code === 'QPDF_TIMEOUT') {
+    return {
+      stage: 'qpdf-exec',
+      code,
+      userMessage: `${operation}失败：qpdf 处理超时（qpdf-exec），请拆分大文件或稍后重试`,
+      detail: sanitizeDiagnosticText(message || code),
+      encrypted: false
+    }
+  }
+
+  if (code === 'QPDF_OUTPUT_MISSING') {
+    return {
+      stage: 'qpdf-exec',
+      code,
+      userMessage: `${operation}失败：qpdf 未生成输出文件（qpdf-exec）`,
+      detail: sanitizeDiagnosticText(stderrTail || message || code),
+      encrypted: false
+    }
+  }
+
+  return {
+    stage: 'qpdf-exec',
+    code,
+    userMessage: `${operation}失败：qpdf 执行异常（qpdf-exec / ${code}）`,
+    detail: sanitizeDiagnosticText(stderrTail || message || code),
+    encrypted: false
+  }
 }
 
 function isObjectRef(value: unknown): value is string {

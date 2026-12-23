@@ -13,12 +13,14 @@ import {
   TARGET_SIZE_LADDER,
   buildQpdfCompressArgs,
   buildQpdfInspectJsonArgs,
+  classifyQpdfFailure,
   evaluateCompressCandidate,
   formatCompressionRatio,
   formatPdfBytes,
   inspectQpdfJsonImageSafety,
   isPdfCompressLevel,
-  normalizeTargetSizeMb
+  normalizeTargetSizeMb,
+  sanitizeDiagnosticText
 } from '@shared/pdfCompress'
 import { cleanIpcError } from '../comErrors.js'
 
@@ -115,6 +117,43 @@ function isEncryptionError(error) {
     : ''
   const combined = `${text} ${stderr}`
   return combined.includes('encrypt') || combined.includes('password') || combined.includes('encrypted')
+}
+
+/**
+ * @typedef {import('@shared/pdfCompress').PdfCompressStage} PdfCompressStage
+ *
+ * 构造带阶段和错误码的结构化错误，便于 UI 展示与诊断上报。
+ * @param {PdfCompressStage} stage
+ * @param {string} code
+ * @param {string} userMessage
+ * @param {unknown} [rawError]
+ * @returns {Error & { stage: PdfCompressStage, code: string, detail: string }}
+ */
+function createStageError(stage, code, userMessage, rawError = undefined) {
+  const err = /** @type {Error & { stage: PdfCompressStage, code: string, detail: string }} */ (new Error(userMessage))
+  err.stage = stage
+  err.code = code
+  err.detail = sanitizeDiagnosticText(
+    (/** @type {any} */ (rawError))?.message ?? rawError ?? userMessage
+  )
+  return err
+}
+
+/**
+ * @param {PdfCompressStage} stage
+ * @param {string} code
+ * @param {unknown} detail
+ * @param {number} [inputBytes]
+ * @param {number} [outputBytes]
+ */
+function reportStageDiagnostic(stage, code, detail, inputBytes = 0, outputBytes = 0) {
+  void window.api.reportPdfCompressDiagnostic({
+    stage,
+    code,
+    inputBytes,
+    outputBytes,
+    detail: sanitizeDiagnosticText(detail)
+  }).catch(() => {})
 }
 
 /**
@@ -512,19 +551,21 @@ export function initPdfCompress({
     if (outputDirSession) {
       const oldId = outputDirSession.id
       outputDirSession = null
-      void window.api.releasePdfCompressOutputDir(oldId)
+      void window.api.releasePdfOutput(oldId).catch(() => {})
       syncOutputUi()
       showToast('已恢复默认输出到各源文件同级目录')
       return
     }
     try {
-      const result = await window.api.choosePdfCompressOutputDir()
+      const result = await window.api.choosePdfOutput({ mode: 'directory' })
       if (result.status !== 'selected') return
       outputDirSession = { id: result.id, path: result.path }
       syncOutputUi()
       showToast('已设置统一输出目录')
     } catch (error) {
-      setPdfResult(`无法选择输出目录：${cleanIpcError(/** @type {any} */ (error)?.message ?? error)}`, 'error')
+      const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+      reportStageDiagnostic('save-output', 'CHOOSE_DIR_FAILED', detail)
+      setPdfResult(`无法选择输出目录（save-output）：${detail}`, 'error')
     }
   }
 
@@ -537,34 +578,62 @@ export function initPdfCompress({
     try {
       await window.api.showPdfOutput({ path: dir, directory: true })
     } catch (error) {
-      setPdfResult(`无法打开输出目录：${cleanIpcError(/** @type {any} */ (error)?.message ?? error)}`, 'error')
+      const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+      reportStageDiagnostic('show-output', 'OPEN_DIR_FAILED', detail)
+      setPdfResult(`无法打开输出目录（show-output）：${detail}`, 'error')
     }
   }
 
   /**
-   * 运行 qpdf-run 结构压缩；支持在取消时由外部 destroy worker 立刻中止。
+   * 运行 qpdf-run 结构压缩；区分初始化、WASM 加载与执行错误，不吞掉非加密故障。
    * @param {Uint8Array} bytes
    * @param {PdfCompressLevel} level
+   * @param {number} originalSize
    * @returns {Promise<Uint8Array>}
    */
-  async function runQpdfCompress(bytes, level) {
-    const runner = await getQpdfRunner()
-    return runner.runOne({
-      input: bytes,
-      inputName: 'input.pdf',
-      outputName: 'output.pdf',
-      args: buildQpdfCompressArgs(level, 'input.pdf', 'output.pdf')
-    })
+  async function runQpdfCompress(bytes, level, originalSize) {
+    let runner
+    try {
+      runner = await getQpdfRunner()
+    } catch (error) {
+      if (cancelRequested) throw error
+      const classified = classifyQpdfFailure(error, '压缩组件初始化')
+      reportStageDiagnostic('qpdf-init', classified.code, classified.detail, originalSize, 0)
+      throw createStageError('qpdf-init', classified.code, classified.userMessage, error)
+    }
+    try {
+      return await runner.runOne({
+        input: bytes,
+        inputName: 'input.pdf',
+        outputName: 'output.pdf',
+        args: buildQpdfCompressArgs(level, 'input.pdf', 'output.pdf')
+      })
+    } catch (error) {
+      if (cancelRequested) throw error
+      const classified = classifyQpdfFailure(error, '结构压缩')
+      reportStageDiagnostic(classified.stage, classified.code, classified.detail, originalSize, 0)
+      throw createStageError(classified.stage, classified.code, classified.userMessage, error)
+    }
   }
 
   /**
    * 通过 qpdf --json=2 公开 CLI 检查图片色彩空间、透明遮罩、编码和 predictor。
+   * Worker 初始化 / WASM 加载失败会直接抛出，不再静默伪装成“可跳过”。
    * @param {Uint8Array} bytes
+   * @param {number} originalSize
    * @returns {Promise<PdfCompressImageSafetyReport>}
    */
-  async function inspectImagesWithQpdfJson(bytes) {
+  async function inspectImagesWithQpdfJson(bytes, originalSize) {
+    let runner
     try {
-      const runner = await getQpdfRunner()
+      runner = await getQpdfRunner()
+    } catch (error) {
+      if (cancelRequested) throw error
+      const classified = classifyQpdfFailure(error, '元数据预检初始化')
+      reportStageDiagnostic('qpdf-init', classified.code, classified.detail, originalSize, 0)
+      throw createStageError('qpdf-init', classified.code, classified.userMessage, error)
+    }
+    try {
       const jsonBytes = await runner.runOne({
         input: bytes,
         inputName: 'input.pdf',
@@ -575,12 +644,18 @@ export function initPdfCompress({
       return inspectQpdfJsonImageSafety(jsonText)
     } catch (error) {
       if (cancelRequested) throw error
+      const classified = classifyQpdfFailure(error, '图片元数据预检')
+      reportStageDiagnostic(classified.stage, classified.code, classified.detail, originalSize, 0)
+      if (classified.stage === 'qpdf-init' || classified.encrypted || classified.code === 'QPDF_TIMEOUT') {
+        throw createStageError(classified.stage, classified.code, classified.userMessage, error)
+      }
+      reportStageDiagnostic('inspect-images', classified.code, classified.detail, originalSize, 0)
       return {
         safe: false,
         imageCount: 0,
         safeImageCount: 0,
         grayscaleOnly: false,
-        reasons: ['无法获取 qpdf 对象元数据，已保留原图片']
+        reasons: [`无法获取 qpdf 对象元数据（inspect-images / ${classified.code}），已保留原图片`]
       }
     }
   }
@@ -722,6 +797,10 @@ export function initPdfCompress({
             grayscale: options.grayscale
           })
           if (optimized.status === 'cancelled') throw new Error('CANCELLED')
+          if (optimized.status === 'failed') {
+            reportStageDiagnostic('sharp-optimize', optimized.code || 'SHARP_FAILED', optimized.reason, sourceBytes.byteLength, 0)
+            return { status: 'skipped', reason: `${optimized.reason || 'sharp 图片优化失败'}（sharp-optimize）` }
+          }
           if (optimized.status !== 'optimized') {
             return { status: 'skipped', reason: optimized.reason || 'sharp 跳过该图像' }
           }
@@ -739,7 +818,7 @@ export function initPdfCompress({
       }
 
       const rebuiltBytes = await output.save({ useObjectStreams: true })
-      const qpdfOptimized = await runQpdfCompress(rebuiltBytes, 'high').catch(() => rebuiltBytes)
+      const qpdfOptimized = await runQpdfCompress(rebuiltBytes, 'high', sourceBytes.byteLength).catch(() => rebuiltBytes)
       return {
         status: 'ok',
         bytes: qpdfOptimized.byteLength < rebuiltBytes.byteLength ? qpdfOptimized : rebuiltBytes
@@ -783,7 +862,14 @@ export function initPdfCompress({
     item.targetMet = null
     renderFiles()
 
-    const loaded = await window.api.readPdfCompressInput(item.id)
+    let loaded
+    try {
+      loaded = await window.api.readPdfCompressInput(item.id)
+    } catch (error) {
+      const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+      reportStageDiagnostic('read-input', 'READ_FAILED', detail, item.size, 0)
+      throw createStageError('read-input', 'READ_FAILED', `读取文件失败（read-input）：${detail}`, error)
+    }
     const originalBytes = loaded.bytes instanceof Uint8Array
       ? loaded.bytes
       : new Uint8Array(loaded.bytes)
@@ -791,7 +877,8 @@ export function initPdfCompress({
     item.size = originalSize
 
     if (!hasPdfMagicHeader(originalBytes)) {
-      throw new Error('文件不是有效的 PDF 文档，可能已损坏')
+      reportStageDiagnostic('pdf-validate', 'INVALID_PDF_HEADER', 'missing %PDF- header', originalSize, 0)
+      throw createStageError('pdf-validate', 'INVALID_PDF_HEADER', '文件不是有效的 PDF 文档，可能已损坏（pdf-validate）')
     }
 
     /** @type {number} */
@@ -801,13 +888,16 @@ export function initPdfCompress({
       originalPageCount = sourceDoc.getPageCount()
     } catch (error) {
       if (isEncryptionError(error)) {
-        throw new Error('该 PDF 已加密或受密码保护，请先使用「解密 PDF」移除口令后再压缩')
+        reportStageDiagnostic('pdf-validate', 'PDF_ENCRYPTED', 'encrypted pdf rejected', originalSize, 0)
+        throw createStageError('pdf-validate', 'PDF_ENCRYPTED', '该 PDF 已加密或受密码保护，请先使用「解密 PDF」移除口令后再压缩', error)
       }
-      throw new Error('PDF 文件已损坏或结构不受支持，无法压缩')
+      reportStageDiagnostic('pdf-validate', 'PDF_PARSE_FAILED', error, originalSize, 0)
+      throw createStageError('pdf-validate', 'PDF_PARSE_FAILED', 'PDF 文件已损坏或结构不受支持，无法压缩（pdf-validate）', error)
     }
 
     if (originalPageCount < 1) {
-      throw new Error('PDF 不包含有效页面')
+      reportStageDiagnostic('pdf-validate', 'PDF_EMPTY_PAGES', '0 pages', originalSize, 0)
+      throw createStageError('pdf-validate', 'PDF_EMPTY_PAGES', 'PDF 不包含有效页面（pdf-validate）')
     }
 
     if (targetEnabled && targetBytes !== null && originalSize <= targetBytes) {
@@ -835,20 +925,13 @@ export function initPdfCompress({
     item.phase = '结构压缩'
     renderFiles()
 
-    try {
-      const qpdfLevel = targetEnabled ? 'high' : item.level
-      const structural = await runQpdfCompress(originalBytes, qpdfLevel)
-      if (await verifyPdfIntegrity(structural, originalPageCount)) {
-        bestBytes = structural
-      } else {
-        reasons.push('结构压缩结果校验未通过，已忽略')
-      }
-    } catch (error) {
-      if (cancelRequested) throw error
-      if (isEncryptionError(error)) {
-        throw new Error('该 PDF 已加密或受密码保护，请先使用「解密 PDF」移除口令后再压缩')
-      }
-      reasons.push('qpdf 结构压缩未成功，已保留原文件检测')
+    const qpdfLevel = targetEnabled ? 'high' : item.level
+    const structural = await runQpdfCompress(originalBytes, qpdfLevel, originalSize)
+    if (await verifyPdfIntegrity(structural, originalPageCount)) {
+      bestBytes = structural
+    } else {
+      reportStageDiagnostic('pdf-validate', 'OUTPUT_PAGE_MISMATCH', 'structural output failed integrity check', originalSize, structural.byteLength)
+      throw createStageError('pdf-validate', 'OUTPUT_PAGE_MISMATCH', '压缩结果校验未通过（pdf-validate），已保留原文件')
     }
 
     const needMoreCompression = targetEnabled && targetBytes !== null
@@ -860,7 +943,7 @@ export function initPdfCompress({
       item.phase = '检查图片'
       renderFiles()
 
-      const jsonReport = await inspectImagesWithQpdfJson(originalBytes)
+      const jsonReport = await inspectImagesWithQpdfJson(originalBytes, originalSize)
       if (!jsonReport.safe) {
         reasons.push(...jsonReport.reasons)
       } else {
@@ -936,12 +1019,23 @@ export function initPdfCompress({
       return
     }
 
-    const saved = await window.api.savePdfCompressOutput({
-      taskId,
-      inputId: item.id,
-      outputDirId: outputDirSession?.id || null,
-      data: bestBytes
-    })
+    let saved
+    try {
+      saved = await window.api.savePdfFile({
+        type: 'pdf',
+        name: item.name,
+        data: bestBytes,
+        destinationId: outputDirSession?.id || null,
+        compress: {
+          taskId,
+          inputId: item.id
+        }
+      })
+    } catch (error) {
+      const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+      reportStageDiagnostic('save-output', 'SAVE_FAILED', detail, originalSize, bestBytes.byteLength)
+      throw createStageError('save-output', 'SAVE_FAILED', `保存失败（save-output）：${detail}`, error)
+    }
 
     if (saved.status === 'cancelled' || cancelRequested) {
       item.status = 'cancelled'
@@ -998,10 +1092,14 @@ export function initPdfCompress({
     renderFiles()
     syncControls()
 
-    const { taskId } = await window.api.beginPdfCompressTask()
-    activeTaskId = taskId
-
     try {
+      const started = await window.api.beginPdfCompressTask()
+      if (!started?.taskId) {
+        throw createStageError('save-output', 'BEGIN_TASK_FAILED', '无法初始化压缩任务会话，请重试')
+      }
+      const taskId = started.taskId
+      activeTaskId = taskId
+
       for (let i = 0; i < items.length; i += 1) {
         if (cancelRequested) {
           for (let rest = i; rest < items.length; rest += 1) {
@@ -1059,11 +1157,16 @@ export function initPdfCompress({
         setPdfResult(msg, tone)
         showToast(msg)
       }
+    } catch (error) {
+      const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+      reportStageDiagnostic('save-output', 'BEGIN_OR_RUN_FAILED', detail)
+      setPdfResult(`压缩任务启动失败：${detail}`, 'error')
+      showToast('压缩任务启动失败')
     } finally {
       if (activeTaskId) {
         const finishing = activeTaskId
         activeTaskId = ''
-        void window.api.finishPdfCompressTask(finishing)
+        void window.api.finishPdfCompressTask(finishing).catch(() => {})
       }
       state.pdfBusy = false
       cancelRequested = false
@@ -1078,7 +1181,7 @@ export function initPdfCompress({
     cancelRequested = true
     pdfCancelButton.disabled = true
     setPdfResult('正在停止压缩任务…', 'busy')
-    if (activeTaskId) void window.api.cancelPdfCompressTask(activeTaskId)
+    if (activeTaskId) void window.api.cancelPdfCompressTask(activeTaskId).catch(() => {})
     void resetQpdfRunner()
   }
 
@@ -1115,8 +1218,10 @@ export function initPdfCompress({
     if (locateButton) {
       const item = items[Number(locateButton.dataset.locateIndex)]
       if (item?.outputPath) {
-        void window.api.showPdfOutput({ path: item.outputPath, directory: false }).catch(() => {
-          setPdfResult('无法打开输出文件位置', 'error')
+        void window.api.showPdfOutput({ path: item.outputPath, directory: false }).catch((error) => {
+          const detail = cleanIpcError(/** @type {any} */ (error)?.message ?? error)
+          reportStageDiagnostic('show-output', 'SHOW_ITEM_FAILED', detail)
+          setPdfResult(`无法打开输出文件位置（show-output）：${detail}`, 'error')
         })
       }
       return

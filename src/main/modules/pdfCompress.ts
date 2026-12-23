@@ -1,62 +1,60 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, stat } from 'node:fs/promises'
-import { basename, dirname, extname, join, resolve } from 'node:path'
-import { writeFileAtomic } from '../lib/atomicWrite'
+import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { basename, dirname, extname, join } from 'node:path'
 import { loadSharp } from '../lib/lazyModules'
-import { availableOutputPath } from '../lib/outputPath'
 import { messageOf, showOpenDialogFor, type MainDeps } from '../lib/deps'
+import { recordDiagnostic } from './diagnostics'
 import {
   PDF_COMPRESS_MAX_FILE_BYTES,
   PDF_COMPRESS_MAX_FILES,
   PDF_COMPRESS_MAX_IMAGE_DIM,
   PDF_COMPRESS_MAX_IMAGE_PIXELS,
-  pdfCompressBaseName,
-  type PdfCompressInputItem
+  sanitizeDiagnosticText,
+  type PdfCompressInputItem,
+  type PdfCompressStage
 } from '@shared/pdfCompress'
 import type { IpcMainInvokeEvent, WebContents } from 'electron'
 
 /**
- * PDF 压缩主进程服务。
+ * PDF 压缩主进程服务（仅负责输入会话、取消令牌、sharp 安全图像优化与阶段诊断）。
  *
- * 边界分工：
- * - 主进程负责输入会话、按 sender 校验归属、读取源文件、sharp 安全图片重编码、
- *   任务取消令牌、防覆盖命名与原子写盘。
- * - 渲染进程复用现有 qpdf-run Web Worker 与 pdfjs-dist 公开 API 完成结构压缩与安全检查。
- * - 本模块绝不修改源文件，也不向 renderer 暴露任意路径写盘能力。
+ * 输出目录会话、防覆盖冲突命名、原子写盘与打开目录全部收口复用
+ * dropAndOffice.ts（pdf:choose-output / pdf:release-output / pdf:save-file / pdf:show-item）
+ * 以及 lib/outputPath.ts 与 lib/atomicWrite.ts，避免平行维护第二套输出链路。
  */
 
-interface PdfCompressInputSession extends PdfCompressInputItem {
+export interface PdfCompressInputSession extends PdfCompressInputItem {
   ownerId: number
   path: string
 }
 
-interface PdfCompressOutputDirSession {
-  id: string
-  ownerId: number
-  path: string
-}
-
-interface PdfCompressTaskSession {
+export interface PdfCompressTaskSession {
   id: string
   ownerId: number
   cancelled: boolean
   reservedPaths: Set<string>
 }
 
+const VALID_STAGES = new Set<PdfCompressStage>([
+  'read-input',
+  'qpdf-init',
+  'qpdf-exec',
+  'inspect-images',
+  'sharp-optimize',
+  'pdf-validate',
+  'save-output',
+  'show-output'
+])
+
 const inputSessions = new Map<string, PdfCompressInputSession>()
-const outputDirSessions = new Map<string, PdfCompressOutputDirSession>()
 const taskSessions = new Map<string, PdfCompressTaskSession>()
 
 const SCAN_MAX_ROOTS = 1000
 const MAX_OPTIMIZE_IMAGE_BYTES = 80 * 1024 * 1024
-const MAX_OUTPUT_PDF_BYTES = 500 * 1024 * 1024
 
 export function purgePdfCompressSessions(ownerId: number): void {
   for (const [id, entry] of inputSessions) {
     if (entry.ownerId === ownerId) inputSessions.delete(id)
-  }
-  for (const [id, entry] of outputDirSessions) {
-    if (entry.ownerId === ownerId) outputDirSessions.delete(id)
   }
   for (const [id, task] of taskSessions) {
     if (task.ownerId !== ownerId) continue
@@ -65,7 +63,10 @@ export function purgePdfCompressSessions(ownerId: number): void {
   }
 }
 
-function getInputSession(event: IpcMainInvokeEvent, inputId: unknown): PdfCompressInputSession {
+export function getPdfCompressInputSession(
+  event: IpcMainInvokeEvent,
+  inputId: unknown
+): PdfCompressInputSession {
   if (typeof inputId !== 'string' || !inputId) throw new Error('PDF 文件标识无效')
   const entry = inputSessions.get(inputId)
   if (!entry || entry.ownerId !== event.sender.id) {
@@ -74,7 +75,10 @@ function getInputSession(event: IpcMainInvokeEvent, inputId: unknown): PdfCompre
   return entry
 }
 
-function getTaskSession(event: IpcMainInvokeEvent, taskId: unknown): PdfCompressTaskSession {
+export function getPdfCompressTaskSession(
+  event: IpcMainInvokeEvent,
+  taskId: unknown
+): PdfCompressTaskSession {
   if (typeof taskId !== 'string' || !taskId) throw new Error('压缩任务标识无效')
   const task = taskSessions.get(taskId)
   if (!task || task.ownerId !== event.sender.id) {
@@ -83,24 +87,29 @@ function getTaskSession(event: IpcMainInvokeEvent, taskId: unknown): PdfCompress
   return task
 }
 
-function getOutputDirSession(event: IpcMainInvokeEvent, outputDirId: unknown): PdfCompressOutputDirSession {
-  if (typeof outputDirId !== 'string' || !outputDirId) throw new Error('输出目录会话无效')
-  const entry = outputDirSessions.get(outputDirId)
-  if (!entry || entry.ownerId !== event.sender.id) {
-    throw new Error('输出目录会话不存在或已失效')
+function recordCompressDiagnostic(
+  app: MainDeps['app'],
+  payload: {
+    stage: string
+    code?: string
+    inputBytes?: number
+    outputBytes?: number
+    detail?: unknown
   }
-  return entry
-}
-
-function normalizedPathKey(filePath: string): string {
-  const full = resolve(filePath)
-  return process.platform === 'win32' ? full.toLocaleLowerCase('en-US') : full
-}
-
-function hasPdfHeader(buffer: Buffer): boolean {
-  if (buffer.byteLength < 5) return false
-  // PDF 规范允许文件头前有少量前导空白或备注，取前 1024 字节查找 %PDF-。
-  return buffer.subarray(0, Math.min(1024, buffer.byteLength)).includes(Buffer.from('%PDF-'))
+): void {
+  const stage: PdfCompressStage = VALID_STAGES.has(payload.stage as PdfCompressStage)
+    ? (payload.stage as PdfCompressStage)
+    : 'qpdf-exec'
+  recordDiagnostic('pdf-compress-stage', {
+    stage,
+    code: sanitizeDiagnosticText(payload.code || 'UNKNOWN', 64),
+    platform: process.platform,
+    arch: process.arch,
+    packaged: app.isPackaged,
+    inputBytes: Number.isFinite(Number(payload.inputBytes)) ? Math.max(0, Math.round(Number(payload.inputBytes))) : 0,
+    outputBytes: Number.isFinite(Number(payload.outputBytes)) ? Math.max(0, Math.round(Number(payload.outputBytes))) : 0,
+    detail: sanitizeDiagnosticText(payload.detail, 240)
+  })
 }
 
 async function registerPdfPath(filePath: string, ownerId: number): Promise<PdfCompressInputItem> {
@@ -146,7 +155,7 @@ async function scanPdfPaths(paths: string[], ownerId: number) {
     try {
       info = await lstat(current)
     } catch (error) {
-      errors.push(`${basename(current)}：${messageOf(error)}`)
+      errors.push(`${basename(current)}：${sanitizeDiagnosticText(messageOf(error), 120)}`)
       return
     }
     if (info.isSymbolicLink()) {
@@ -158,7 +167,7 @@ async function scanPdfPaths(paths: string[], ownerId: number) {
       try {
         entries = await readdir(current, { withFileTypes: true })
       } catch (error) {
-        errors.push(`${basename(current)}：${messageOf(error)}`)
+        errors.push(`${basename(current)}：${sanitizeDiagnosticText(messageOf(error), 120)}`)
         return
       }
       for (const entry of entries) {
@@ -194,7 +203,7 @@ async function scanPdfPaths(paths: string[], ownerId: number) {
     try {
       files.push(await registerPdfPath(filePath, ownerId))
     } catch (error) {
-      errors.push(`${basename(filePath)}：${messageOf(error)}`)
+      errors.push(`${basename(filePath)}：${sanitizeDiagnosticText(messageOf(error), 120)}`)
     }
   }
   return { status: 'selected', files, skipped, errors, truncated }
@@ -210,10 +219,11 @@ export interface OptimizeImageRequest {
 export type OptimizeImageResult =
   | { status: 'optimized'; data: Uint8Array; width: number; height: number }
   | { status: 'skipped'; reason: string }
+  | { status: 'failed'; stage: 'sharp-optimize'; code: string; reason: string }
 
 /**
  * 使用 sharp 对已由 qpdf JSON 与 pdfjs-dist 确认安全的图像进行受控缩放与 JPEG 重编码。
- * 可单独被测试直接调用，不依赖 Electron 窗口。
+ * 区分 sharp 原生模块加载失败（failed）与图像内容本身不安全跳过（skipped）。
  */
 export async function optimizeSafePdfImage(request: OptimizeImageRequest): Promise<OptimizeImageResult> {
   if (!(request?.data instanceof Uint8Array) || request.data.byteLength === 0) {
@@ -228,7 +238,18 @@ export async function optimizeSafePdfImage(request: OptimizeImageRequest): Promi
     Math.min(PDF_COMPRESS_MAX_IMAGE_DIM, Math.round(Number(request.maxDimension) || 1800))
   )
 
-  const sharp = await loadSharp()
+  let sharp
+  try {
+    sharp = await loadSharp()
+  } catch (error) {
+    return {
+      status: 'failed',
+      stage: 'sharp-optimize',
+      code: 'SHARP_LOAD_FAILED',
+      reason: `图片优化组件加载失败：${sanitizeDiagnosticText(messageOf(error) || error, 120)}`
+    }
+  }
+
   const source = Buffer.from(request.data)
   let metadata
   try {
@@ -303,73 +324,14 @@ export async function optimizeSafePdfImage(request: OptimizeImageRequest): Promi
   }
 }
 
-/**
- * 将压缩后 PDF 字节原子写入目标目录，严格保证不膨胀、不覆盖源文件、不冲突。
- * 可单独被测试直接调用。
- */
-export async function saveCompressedPdfAtomic({
-  sourcePath,
-  sourceName,
-  sourceSize,
-  outputDirectory,
-  data,
-  reservedPaths,
-  isCancelled
-}: {
-  sourcePath: string
-  sourceName: string
-  sourceSize: number
-  outputDirectory: string
-  data: Uint8Array
-  reservedPaths?: Set<string>
-  isCancelled?: () => boolean
-}): Promise<
-  | { status: 'saved'; path: string; size: number; directory: string }
-  | { status: 'skipped-not-smaller' }
-  | { status: 'cancelled' }
-> {
-  if (isCancelled?.()) return { status: 'cancelled' }
-  if (!(data instanceof Uint8Array) || data.byteLength === 0) {
-    throw new Error('压缩结果为空，未写入文件')
-  }
-  if (data.byteLength > MAX_OUTPUT_PDF_BYTES) {
-    throw new Error('压缩结果超过 500 MB 上限，已拒绝写入')
-  }
-  if (data.byteLength >= sourceSize) {
-    return { status: 'skipped-not-smaller' }
-  }
-  const buffer = Buffer.from(data)
-  if (!hasPdfHeader(buffer)) {
-    throw new Error('压缩结果不是有效的 PDF 文件，已拒绝写入')
-  }
-
-  await mkdir(outputDirectory, { recursive: true })
-  // 预占位源文件路径，避免极长文件名或大小写差异路径与源文件碰撞。
-  const effectiveReserved = reservedPaths ?? new Set<string>()
-  effectiveReserved.add(normalizedPathKey(sourcePath))
-  const baseName = `${pdfCompressBaseName(sourceName)}-compressed`
-  const outputPath = await availableOutputPath(outputDirectory, baseName, 'pdf', effectiveReserved)
-  if (normalizedPathKey(outputPath) === normalizedPathKey(sourcePath)) {
-    throw new Error('输出路径与源文件相同，已拒绝覆盖原文件')
-  }
-  if (isCancelled?.()) return { status: 'cancelled' }
-
-  await writeFileAtomic(outputPath, buffer)
-  return {
-    status: 'saved',
-    path: outputPath,
-    size: buffer.byteLength,
-    directory: outputDirectory
-  }
-}
-
 export function registerPdfCompressHandlers({
+  app,
   ipcMain,
   dialog,
   BrowserWindow,
   assertMainWindowSender,
   bindOwnerSessionCleanup
-}: Pick<MainDeps, 'ipcMain' | 'dialog' | 'BrowserWindow' | 'assertMainWindowSender'> & {
+}: Pick<MainDeps, 'app' | 'ipcMain' | 'dialog' | 'BrowserWindow' | 'assertMainWindowSender'> & {
   bindOwnerSessionCleanup: (sender: WebContents) => void
 }): void {
   ipcMain.handle('pdf-compress:pick-files', async (event) => {
@@ -416,48 +378,32 @@ export function registerPdfCompressHandlers({
 
   ipcMain.handle('pdf-compress:read-input', async (event, inputId) => {
     assertMainWindowSender(event)
-    const entry = getInputSession(event, inputId)
-    const info = await stat(entry.path).catch(() => null)
-    if (!info?.isFile()) {
-      throw new Error(`${entry.name} 不存在或已被移动`)
+    const entry = getPdfCompressInputSession(event, inputId)
+    try {
+      const info = await stat(entry.path).catch(() => null)
+      if (!info?.isFile()) {
+        throw new Error(`${entry.name} 不存在或已被移动`)
+      }
+      if (info.size > PDF_COMPRESS_MAX_FILE_BYTES) {
+        throw new Error(`${entry.name} 超过 150 MB 单文件上限`)
+      }
+      const buffer = await readFile(entry.path)
+      return {
+        id: entry.id,
+        name: entry.name,
+        size: buffer.byteLength,
+        dir: entry.dir,
+        bytes: new Uint8Array(buffer)
+      }
+    } catch (error) {
+      recordCompressDiagnostic(app, {
+        stage: 'read-input',
+        code: String((error as NodeJS.ErrnoException)?.code || 'READ_FAILED'),
+        inputBytes: entry.size,
+        detail: messageOf(error) || error
+      })
+      throw error
     }
-    if (info.size > PDF_COMPRESS_MAX_FILE_BYTES) {
-      throw new Error(`${entry.name} 超过 150 MB 单文件上限`)
-    }
-    const buffer = await readFile(entry.path)
-    return {
-      id: entry.id,
-      name: entry.name,
-      size: buffer.byteLength,
-      dir: entry.dir,
-      bytes: new Uint8Array(buffer)
-    }
-  })
-
-  ipcMain.handle('pdf-compress:choose-output-dir', async (event) => {
-    assertMainWindowSender(event)
-    bindOwnerSessionCleanup(event.sender)
-    const ownerWindow = BrowserWindow.fromWebContents(event.sender)
-    const result = await showOpenDialogFor(dialog, ownerWindow, {
-      title: '选择 PDF 压缩输出目录',
-      properties: ['openDirectory', 'createDirectory', 'promptToCreate']
-    })
-    if (result.canceled || !result.filePaths[0]) {
-      return { status: 'cancelled' }
-    }
-    const id = randomUUID()
-    const outputPath = result.filePaths[0]
-    outputDirSessions.set(id, { id, ownerId: event.sender.id, path: outputPath })
-    return { status: 'selected', id, path: outputPath }
-  })
-
-  ipcMain.handle('pdf-compress:release-output-dir', (event, outputDirId) => {
-    assertMainWindowSender(event)
-    if (typeof outputDirId !== 'string') return { status: 'missing' }
-    const entry = outputDirSessions.get(outputDirId)
-    if (!entry || entry.ownerId !== event.sender.id) return { status: 'missing' }
-    outputDirSessions.delete(outputDirId)
-    return { status: 'released' }
   })
 
   ipcMain.handle('pdf-compress:begin-task', (event) => {
@@ -491,34 +437,52 @@ export function registerPdfCompressHandlers({
 
   ipcMain.handle('pdf-compress:optimize-image', async (event, payload) => {
     assertMainWindowSender(event)
-    const task = getTaskSession(event, payload?.taskId)
+    const task = getPdfCompressTaskSession(event, payload?.taskId)
     if (task.cancelled) return { status: 'cancelled' }
-    const result = await optimizeSafePdfImage({
-      data: payload?.data,
-      quality: payload?.quality,
-      maxDimension: payload?.maxDimension,
-      grayscale: Boolean(payload?.grayscale)
-    })
-    if (task.cancelled) return { status: 'cancelled' }
-    return result
+    try {
+      const result = await optimizeSafePdfImage({
+        data: payload?.data,
+        quality: payload?.quality,
+        maxDimension: payload?.maxDimension,
+        grayscale: Boolean(payload?.grayscale)
+      })
+      if (task.cancelled) return { status: 'cancelled' }
+      if (result.status === 'failed') {
+        recordCompressDiagnostic(app, {
+          stage: result.stage,
+          code: result.code,
+          inputBytes: payload?.data instanceof Uint8Array ? payload.data.byteLength : 0,
+          detail: result.reason
+        })
+      }
+      return result
+    } catch (error) {
+      if (task.cancelled) return { status: 'cancelled' }
+      recordCompressDiagnostic(app, {
+        stage: 'sharp-optimize',
+        code: String((error as NodeJS.ErrnoException)?.code || 'SHARP_EXEC_FAILED'),
+        inputBytes: payload?.data instanceof Uint8Array ? payload.data.byteLength : 0,
+        detail: messageOf(error) || error
+      })
+      return {
+        status: 'failed',
+        stage: 'sharp-optimize',
+        code: 'SHARP_EXEC_FAILED',
+        reason: `图片优化失败：${sanitizeDiagnosticText(messageOf(error) || error, 120)}`
+      }
+    }
   })
 
-  ipcMain.handle('pdf-compress:save-output', async (event, payload) => {
+  ipcMain.handle('pdf-compress:report-diagnostic', (event, payload) => {
     assertMainWindowSender(event)
-    const task = getTaskSession(event, payload?.taskId)
-    if (task.cancelled) return { status: 'cancelled' }
-    const input = getInputSession(event, payload?.inputId)
-    const outputDirectory = payload?.outputDirId
-      ? getOutputDirSession(event, payload.outputDirId).path
-      : input.dir
-    return saveCompressedPdfAtomic({
-      sourcePath: input.path,
-      sourceName: input.name,
-      sourceSize: input.size,
-      outputDirectory,
-      data: payload?.data,
-      reservedPaths: task.reservedPaths,
-      isCancelled: () => task.cancelled
+    if (!payload || typeof payload !== 'object') return { recorded: false }
+    recordCompressDiagnostic(app, {
+      stage: String((payload as Record<string, unknown>).stage || 'qpdf-exec'),
+      code: String((payload as Record<string, unknown>).code || 'UNKNOWN'),
+      inputBytes: Number((payload as Record<string, unknown>).inputBytes || 0),
+      outputBytes: Number((payload as Record<string, unknown>).outputBytes || 0),
+      detail: (payload as Record<string, unknown>).detail
     })
+    return { recorded: true }
   })
 }

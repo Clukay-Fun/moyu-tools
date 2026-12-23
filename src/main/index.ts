@@ -370,8 +370,9 @@ registerIllustratorHandlers({
 // 统一拖入扫描 + Office 转 PDF + PDF 输出位置管理已拆到 ./modules/dropAndOffice.ts。
 registerDropAndOfficeHandlers({ ipcMain, dialog, BrowserWindow, shell, app, utilityProcess, assertMainWindowSender })
 
-// PDF 压缩（pdf-compress:*）：会话管理、sharp 安全图像重编码、防覆盖原子写盘。
-registerPdfCompressHandlers({ ipcMain, dialog, BrowserWindow, assertMainWindowSender, bindOwnerSessionCleanup })
+// PDF 压缩（pdf-compress:*）：输入会话、取消令牌、sharp 安全图像优化与阶段诊断。
+// 输出目录会话、防覆盖原子写盘与打开目录统一复用 dropAndOffice.ts 的 pdf:* IPC。
+registerPdfCompressHandlers({ app, ipcMain, dialog, BrowserWindow, assertMainWindowSender, bindOwnerSessionCleanup })
 
 // 区域截图（含 macOS 原生抓屏、覆盖层、钉图、OCR）+ 全局截图快捷键
 // 已拆到 ./modules/screenshot.ts。
