@@ -134,16 +134,18 @@
                 <div class="m-card file-list file-drop-target pdf-compress-workbench" id="pdf-compress-workbench" hidden>
                   <div class="pdf-compress-drop-zone" id="pdf-compress-drop-zone">
                     <h2 class="pdf-list-title">文件列表</h2>
-                    <div class="file-head pdf-compress-grid">
-                      <span class="cell-name">文件名</span>
-                      <span class="pdf-compress-cell-num">原始大小</span>
-                      <span class="pdf-compress-cell-level">压缩等级</span>
-                      <span class="pdf-compress-cell-num">压缩后</span>
-                      <span class="pdf-compress-cell-num">压缩率</span>
-                      <span class="cell-progress">状态</span>
-                      <span class="pdf-compress-cell-action" aria-label="操作">操作</span>
+                    <div class="pdf-compress-table">
+                      <div class="file-head pdf-compress-grid">
+                        <span class="cell-name">文件名</span>
+                        <span class="pdf-compress-cell-num">原始大小</span>
+                        <span class="pdf-compress-cell-level">压缩等级</span>
+                        <span class="pdf-compress-cell-num">压缩后</span>
+                        <span class="pdf-compress-cell-num">压缩率</span>
+                        <span class="cell-progress">状态</span>
+                        <span class="pdf-compress-cell-action" aria-label="操作">操作</span>
+                      </div>
+                      <div class="pdf-file-body" id="pdf-compress-file-body"></div>
                     </div>
-                    <div class="pdf-file-body" id="pdf-compress-file-body"></div>
                     <div class="m-empty" id="pdf-compress-empty">
                       <div>拖入 PDF 文件到这里</div>
                       <small>支持拖入多个文件或文件夹，默认输出到源文件同级目录</small>

@@ -281,6 +281,9 @@
 }
 
 .pdf-compress-workbench {
+  /* 各列最小宽度 220+84+152+114+76+84+96=826，加 6×gap(8)=48 与左右 padding(14×2)=28 */
+  --pdf-compress-table-min-w: 902px;
+  min-width: 0;
   min-height: 220px;
   flex: 1 1 0;
 }
@@ -291,6 +294,7 @@
 
 .pdf-compress-drop-zone {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1;
   flex-direction: column;
@@ -299,6 +303,18 @@
 .pdf-compress-drop-zone.drag-over {
   border-color: var(--accent-28);
   background: var(--accent-10);
+}
+
+.pdf-compress-table {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 0;
+  overflow: auto;
+}
+
+.pdf-compress-drop-zone:has(#pdf-compress-empty:not(.hidden)) .pdf-compress-table {
+  flex: none;
+  overflow-y: hidden;
 }
 
 .pdf-option-label {
@@ -318,34 +334,89 @@
   display: none;
 }
 
-.pdf-compress-grid {
+/* 使用工作台前缀提高特异性，避免被后加载的 05-workbench.css 中 .file-head / .pdf-file-row 的 flex 覆盖 */
+.pdf-compress-workbench .pdf-compress-grid {
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) 82px 118px 86px 68px 86px 84px;
+  width: 100%;
+  min-width: var(--pdf-compress-table-min-w);
+  grid-template-columns: minmax(220px, 1fr) 84px 152px 114px 76px 84px 96px;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
+}
+
+.pdf-compress-workbench .file-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--card-solid) 76%, transparent);
+  backdrop-filter: var(--glass-blur-control);
+}
+
+.pdf-compress-drop-zone:has(#pdf-compress-empty:not(.hidden)) .file-head {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.pdf-compress-workbench .pdf-file-body {
+  width: 100%;
+  min-width: var(--pdf-compress-table-min-w);
+  overflow: visible;
+}
+
+.pdf-compress-workbench .pdf-compress-grid > * {
+  min-width: 0;
+}
+
+.pdf-compress-workbench .file-head > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-compress-workbench .pdf-file-name {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pdf-compress-workbench .pdf-file-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pdf-compress-cell-num {
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
   text-align: right;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pdf-compress-cell-level {
   min-width: 0;
+  padding-inline-start: var(--sp-2);
+  white-space: nowrap;
+}
+
+.pdf-compress-level-select,
+.pdf-compress-cell-level .m-select {
+  width: 100%;
+  min-width: 132px;
+  height: var(--h-sm);
+  font-size: var(--fs-md);
 }
 
 .pdf-compress-level-select {
-  width: 100%;
-  min-width: 0;
-  height: var(--h-sm);
   padding-inline: var(--sp-2);
   border-radius: var(--field-radius);
-  font-size: var(--fs-xs);
 }
 
-.pdf-compress-grid .cell-progress {
+.pdf-compress-workbench .pdf-compress-grid .cell-progress {
   width: auto;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pdf-compress-cell-action {
@@ -353,10 +424,13 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--sp-1);
+  white-space: nowrap;
 }
 
 .pdf-compress-locate {
+  flex: none;
   padding-inline: var(--sp-2);
+  white-space: nowrap;
 }
 
 .pdf-compress-detail-error {
@@ -364,6 +438,7 @@
 }
 
 .pdf-compress-workbench .pdf-remove-file {
+  flex: none;
   margin-left: 0;
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
